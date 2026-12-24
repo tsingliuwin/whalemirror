@@ -44,6 +44,10 @@ pub struct SubagentTool {
     /// 事件（含标题）全部落盘，侧栏按普通会话回看（上游子会话即完整
     /// 耐久会话）。
     child_sink: std::sync::Mutex<Option<std::sync::Arc<dyn Fn(&dsh_llm::types::SessionId, &SessionEvent) + Send + Sync>>>,
+    /// 子会话身份缝（宿主注入）：子任务建立时先于任何落盘调一次，宿主据此
+    /// 写子会话头（上游 `childSessionMeta`：`parentSession` /
+    /// `origin: "subagent"` / `delegationDepth`）。
+    child_identity: std::sync::Mutex<Option<std::sync::Arc<dyn Fn(&dsh_llm::types::SessionId, &ChildOrigin) + Send + Sync>>>,
     /// 父 agent 弱引用：子任务建立时向父日志落 `subagent/catalog` 发现
     /// 事实（上游 establishCatalogChild；Weak 防工具↔agent 构造环）。
     parent: std::sync::Mutex<std::sync::Weak<ReactLoopAgent>>,
@@ -70,8 +74,18 @@ impl SubagentTool {
             projections: Arc::new(SessionProjections::default()),
             timeout: Duration::from_secs(300),
             child_sink: std::sync::Mutex::new(None),
+            child_identity: std::sync::Mutex::new(None),
             parent: std::sync::Mutex::new(std::sync::Weak::new()),
         })
+    }
+
+    /// 注入子会话身份缝：子任务建立时先于任何落盘调一次，宿主据此写子会话
+    /// 头。父会话 id 取自 [`Self::set_parent_link`] 接入的父 agent。
+    pub fn set_child_identity(
+        &self,
+        declare: std::sync::Arc<dyn Fn(&dsh_llm::types::SessionId, &ChildOrigin) + Send + Sync>,
+    ) {
+        *self.child_identity.lock().unwrap() = Some(declare);
     }
 
     /// 注入子会话耐久化缝（宿主以 recorder+cwd 构造闭包）。
@@ -137,6 +151,15 @@ impl SubagentTool {
         }
         self
     }
+}
+
+/// 子会话身份（上游 `childSessionMeta` 的数据面）：落子会话头用。
+#[derive(Debug, Clone)]
+pub struct ChildOrigin {
+    /// 父会话 id（header `parentSession`）。
+    pub parent_session: dsh_llm::types::SessionId,
+    /// 嵌套深度（header `delegationDepth` = 父深度 + 1）。
+    pub delegation_depth: u64,
 }
 
 /// 结束原因（上游 SubagentResult['stopReason'] 的 rustdsh 对应面）。
@@ -309,6 +332,23 @@ prompt as a complete brief. This call waits for the subagent and returns its fin
             let sink_for_child = Arc::clone(sink);
             let sink_id = child_id.clone();
             child.set_event_sink(move |event| sink_for_child(&sink_id, &event));
+            // 身份先行：首次落盘（下方标题事件）之前让宿主登记子会话头
+            let origin = self
+                .parent
+                .lock()
+                .unwrap()
+                .upgrade()
+                .map(|parent| ChildOrigin {
+                    parent_session: parent.session().lock().unwrap().id.clone(),
+                    // 上游 delegationDepthOf(parent) + 1：父的嵌套深度 = 此刻
+                    // 在跑的祖先子任务数（共享 depth 计数器）
+                    delegation_depth: self.depth.load(Ordering::SeqCst) as u64 + 1,
+                });
+            if let Some(origin) = origin
+                && let Some(declare) = self.child_identity.lock().unwrap().as_ref()
+            {
+                declare(&child_id, &origin);
+            }
             sink(
                 &child_id,
                 &SessionEvent::SessionTitle {

@@ -54,6 +54,16 @@ pub fn project_key(cwd: &str) -> String {
     format!("--{}--", truncated)
 }
 
+/// 会话所属 project 目录名（上游 `projectDir`）：有 cwd 用 [`project_key`]，
+/// 无 cwd（空串）落 `_no-cwd`。
+fn project_dir_name(cwd: &str) -> String {
+    if cwd.is_empty() {
+        "_no-cwd".to_string()
+    } else {
+        project_key(cwd)
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -160,6 +170,76 @@ pub struct SessionEntry {
     pub id: SessionId,
     pub cwd: Option<String>,
     pub modified: SystemTime,
+    /// 会话头 `origin`（上游 `SessionOrigin`：`subagent` / `side` / `rewind`）；
+    /// 普通会话无此字段。
+    pub origin: Option<String>,
+    /// 会话头 `parentSession`（子代理 / side / rewind 会话指向创建者）。
+    pub parent_session: Option<String>,
+}
+
+/// 会话来源 `subagent`：子代理会话（上游 `childSessionMeta`）。
+pub const SESSION_ORIGIN_SUBAGENT: &str = "subagent";
+/// 会话来源 `side`：sidechat 从源会话 fork 出的旁支对话。
+pub const SESSION_ORIGIN_SIDE: &str = "side";
+/// 会话来源 `rewind`：回退到某条已发消息之前 fork 出的续聊会话。
+pub const SESSION_ORIGIN_REWIND: &str = "rewind";
+
+/// 侧栏列出规则（上游 session-controller `list.ts`：`origin !== 'subagent'
+/// && origin !== 'side'`）：子代理与 side 会话不进左侧栏（上游在会话面板
+/// 里呈现它们），`rewind` 子会话是用户的续聊、照常列出。
+pub fn is_hidden_origin(origin: Option<&str>) -> bool {
+    matches!(origin, Some(SESSION_ORIGIN_SUBAGENT | SESSION_ORIGIN_SIDE))
+}
+
+/// 会话头的可选存储字段（上游 `SessionHeaderMeta`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionHeaderMeta {
+    /// 工作目录；`None` 省略字段（上游头校验：`cwd` 存在时必须是绝对路径）。
+    pub cwd: Option<String>,
+    pub parent_session: Option<String>,
+    pub is_seeded: bool,
+    /// 见 [`SESSION_ORIGIN_SUBAGENT`] 等常量；`None` 省略字段。
+    pub origin: Option<String>,
+    pub delegation_depth: Option<u64>,
+    pub agent_preset: Option<String>,
+}
+
+/// 物理首行（上游 `toHeaderLine` → `encodeHeader` 的字段序）：`type` 标记、
+/// 当前格式版本、`createdAt`、`isSeeded` 缺省 false，其余字段缺省即省略
+/// （`delegationDepth` 缺省补 0，不省略）。
+pub fn build_session_header(id: &SessionId, meta: &SessionHeaderMeta) -> serde_json::Value {
+    let mut header = serde_json::Map::new();
+    let mut put = |key: &str, value: serde_json::Value| {
+        header.insert(key.to_string(), value);
+    };
+    put("type", serde_json::json!("session"));
+    put("version", serde_json::json!(v2::SESSION_FORMAT_VERSION));
+    put("id", serde_json::json!(id.as_str()));
+    put("createdAt", serde_json::json!(now_ms()));
+    if let Some(cwd) = &meta.cwd {
+        put("cwd", serde_json::json!(cwd));
+    }
+    if let Some(parent) = &meta.parent_session {
+        put("parentSession", serde_json::json!(parent));
+    }
+    put("isSeeded", serde_json::json!(meta.is_seeded));
+    if let Some(origin) = &meta.origin {
+        put("origin", serde_json::json!(origin));
+    }
+    put("delegationDepth", serde_json::json!(meta.delegation_depth.unwrap_or(0)));
+    if let Some(preset) = &meta.agent_preset {
+        put("agentPreset", serde_json::json!(preset));
+    }
+    serde_json::Value::Object(header)
+}
+
+/// 会话头里的字符串字段（`cwd` / `parentSession` / `origin` / `agentPreset`）。
+fn read_header_string(file: &Path, key: &str) -> Option<String> {
+    let first = read_first_line(file)?;
+    let v: serde_json::Value = serde_json::from_slice(&first).ok()?;
+    v.get(key)
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string())
 }
 
 pub struct SessionRecorder {
@@ -179,6 +259,9 @@ pub struct SessionRecorder {
     /// 已解析事件缓存（2 槽 LRU；键 = 路径 + mtime(ns)+size）。切会话的
     /// 重复 load 免全量重解析——大日志曾是秒级卡顿主因。
     parsed: std::sync::Mutex<Vec<(PathBuf, (i128, u64), std::sync::Arc<Vec<SessionEvent>>)>>,
+    /// 已登记的子代理会话身份：会话 id → (父会话 id, delegationDepth)。首次
+    /// 落盘（懒物化）时据此写子会话头（`origin: subagent`）。
+    child_meta: std::sync::Mutex<std::collections::HashMap<String, (String, u64)>>,
 }
 
 /// 文件内容戳（mtime ns + size）：缓存有效性键。读不到（文件被删）返回 None。
@@ -202,7 +285,18 @@ impl SessionRecorder {
             streams: std::sync::Mutex::new(Default::default()),
             default_agent_preset: std::sync::Mutex::new("standard".to_string()),
             parsed: std::sync::Mutex::new(Vec::new()),
+            child_meta: std::sync::Mutex::new(Default::default()),
         }
+    }
+
+    /// 登记子代理会话身份（上游 `childSessionMeta` 的数据面）：该 id 首次
+    /// 落盘时按子会话头写 `parentSession` / `origin: "subagent"` /
+    /// `delegationDepth`；已落盘的会话不受影响（头从不重写）。
+    pub fn declare_child(&self, id: &SessionId, parent_session: &str, delegation_depth: u64) {
+        self.child_meta.lock().unwrap().insert(
+            id.as_str().to_string(),
+            (parent_session.to_string(), delegation_depth),
+        );
     }
 
     /// 懒物化写入会话头的 agentPreset（宿主在用户改默认预设时同步）。
@@ -267,14 +361,15 @@ impl SessionRecorder {
         drop(cache);
         let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
         let mut hint_hit: Option<PathBuf> = None;
+        let hint_key = hint.map(project_dir_name);
         if let Ok(projs) = fs::read_dir(&self.root) {
             for proj in projs.flatten() {
                 let dir = proj.path().join(id.as_str());
                 let Some(file) = v2::latest_generation(&dir) else {
                     continue;
                 };
-                if let Some(h) = hint
-                    && proj.file_name().to_string_lossy() == project_key(h)
+                if let Some(key) = hint_key.as_deref()
+                    && proj.file_name().to_string_lossy() == key
                 {
                     hint_hit = Some(file.clone());
                 }
@@ -297,7 +392,7 @@ impl SessionRecorder {
     }
 
     fn project_dir(&self, cwd: &str) -> PathBuf {
-        self.root.join(project_key(cwd))
+        self.root.join(project_dir_name(cwd))
     }
 
     /// 当前写目标：v2 代文件名。
@@ -312,7 +407,27 @@ impl SessionRecorder {
     }
 
     /// 新建会话：建目录并写 header（web 读取的最小要求，v2 形）。
+    /// `cwd` 为空 = 无工作目录（头省略 `cwd`，落 `_no-cwd` 桶）。
     pub fn create(&self, id: &SessionId, cwd: &str, agent_preset: &str) -> io::Result<()> {
+        self.create_with_meta(
+            id,
+            cwd,
+            &SessionHeaderMeta {
+                cwd: Some(cwd.to_string()).filter(|c| !c.is_empty()),
+                agent_preset: Some(agent_preset.to_string()),
+                ..SessionHeaderMeta::default()
+            },
+        )
+    }
+
+    /// 按给定存储字段建档（上游 `SessionDataService.create(id, meta)` 的
+    /// 等价面）；头形见 [`build_session_header`]。
+    pub fn create_with_meta(
+        &self,
+        id: &SessionId,
+        cwd: &str,
+        meta: &SessionHeaderMeta,
+    ) -> io::Result<()> {
         let file = self.session_file(id, cwd);
         // 已存在的日志（任何代）绝不允许被新 header 覆盖（fail-closed：数据 > 自愈）
         let existing = v2::latest_generation(file.parent().unwrap_or(&file));
@@ -324,16 +439,7 @@ impl SessionRecorder {
             return Ok(());
         }
         fs::create_dir_all(file.parent().unwrap())?;
-        let header = serde_json::json!({
-            "type": "session",
-            "version": v2::SESSION_FORMAT_VERSION,
-            "id": id.as_str(),
-            "createdAt": now_ms(),
-            "isSeeded": false,
-            "cwd": cwd,
-            "delegationDepth": 0,
-            "agentPreset": agent_preset,
-        });
+        let header = build_session_header(id, meta);
         let mut buf = String::new();
         buf.push_str(&header.to_string());
         buf.push('\n');
@@ -344,9 +450,39 @@ impl SessionRecorder {
             .insert(id.as_str().to_string(), file.clone());
         // v2 语义：首条事件 seq = 0（与内存 0 基位置对齐；上游 stage() 同）
         self.seqs.lock().unwrap().insert(id.as_str().to_string(), 0);
-        // projcache 身份行：web 侧栏冷启动先读投影（identity 足够定位）
-        self.touch_projcache(id, cwd, 0, None);
+        // projcache 身份行：web 侧栏冷启动先读投影（identity 足够定位）。
+        // 无工作目录的会话上游不列出（`header.cwd !== undefined` 门），不建行。
+        if !cwd.is_empty() {
+            self.touch_projcache(id, cwd, 0, None);
+        }
         Ok(())
+    }
+
+    /// 首次落盘的建档分流：已登记子代理身份的会话写子会话头（上游
+    /// `childSessionMeta`：继承父的 cwd 与 agentPreset，带 `parentSession`、
+    /// `origin: "subagent"`、`delegationDepth`），其余为普通会话。
+    fn create_declared(&self, id: &SessionId, cwd: &str, agent_preset: &str) -> io::Result<()> {
+        let child = self
+            .child_meta
+            .lock()
+            .unwrap()
+            .get(id.as_str())
+            .cloned();
+        match child {
+            Some((parent_session, delegation_depth)) => self.create_with_meta(
+                id,
+                cwd,
+                &SessionHeaderMeta {
+                    cwd: Some(cwd.to_string()).filter(|c| !c.is_empty()),
+                    parent_session: Some(parent_session),
+                    is_seeded: false,
+                    origin: Some(SESSION_ORIGIN_SUBAGENT.to_string()),
+                    delegation_depth: Some(delegation_depth),
+                    agent_preset: Some(agent_preset.to_string()),
+                },
+            ),
+            None => self.create(id, cwd, agent_preset),
+        }
     }
 
     fn projcache_path(&self) -> PathBuf {
@@ -537,7 +673,7 @@ impl SessionRecorder {
             Some(f) => f,
             None => {
                 let preset = self.default_agent_preset.lock().unwrap().clone();
-                self.create(id, cwd, &preset)?;
+                self.create_declared(id, cwd, &preset)?;
                 self.session_file(id, cwd)
             }
         };
@@ -762,6 +898,8 @@ impl SessionRecorder {
                                     id: SessionId::new(stem.to_string()),
                                     cwd: None,
                                     modified,
+                                    origin: None,
+                                    parent_session: None,
                                 });
                             }
                         }
@@ -773,21 +911,36 @@ impl SessionRecorder {
                     if !sess.file_type()?.is_dir() {
                         continue;
                     }
-                let name = sess.file_name().to_string_lossy().into_owned();
-                if !name.starts_with("session-") {
-                    continue;
-                }
-                let Some(file) = v2::latest_generation(&sess.path()) else {
-                    continue;
-                };
-                let modified = fs::metadata(&file)
-                    .and_then(|m| m.modified())
-                    .unwrap_or(UNIX_EPOCH);
+                    let name = sess.file_name().to_string_lossy().into_owned();
+                    // 官方删除（ad81d2d140）先把会话目录改名为
+                    // `<id>~deleting-<12hex>` 再移除；改名后移除失败留下的残骸
+                    // 与耐久建目录的暂存目录（`.dsh-mkdir-*`）都不是会话。
+                    if name.contains("~deleting-") || name.starts_with(".dsh-mkdir-") {
+                        continue;
+                    }
+                    let Some(file) = v2::latest_generation(&sess.path()) else {
+                        continue;
+                    };
+                    let origin = read_header_origin(&file);
+                    // 上游列出规则（见 `is_hidden_origin`）：子代理与 side 会话不
+                    // 进左侧栏，rewind 子会话照常列出。裸 id（无 `session-` 前缀）
+                    // 且头无 origin 的是历史子会话（本构建早先不写 origin）或非
+                    // 会话目录——同样不列。
+                    if is_hidden_origin(origin.as_deref())
+                        || (!name.starts_with("session-") && origin.is_none())
+                    {
+                        continue;
+                    }
+                    let modified = fs::metadata(&file)
+                        .and_then(|m| m.modified())
+                        .unwrap_or(UNIX_EPOCH);
                     let cwd = read_header_cwd(&file);
                     out.push(SessionEntry {
                         id: SessionId::new(name),
                         cwd,
                         modified,
+                        origin,
+                        parent_session: read_header_parent_session(&file),
                     });
                 }
             }
@@ -804,6 +957,7 @@ impl SessionRecorder {
         self.resolved.lock().unwrap().remove(id.as_str());
         self.seqs.lock().unwrap().remove(id.as_str());
         self.streams.lock().unwrap().remove(id.as_str());
+        self.child_meta.lock().unwrap().remove(id.as_str());
         if let Some(cwd) = cwd {
             let dir = self.project_dir(cwd).join(id.as_str());
             if dir.exists() {
@@ -959,18 +1113,20 @@ fn read_first_line(file: &Path) -> Option<Vec<u8>> {
 }
 
 fn read_header_cwd(file: &Path) -> Option<String> {
-    let first = read_first_line(file)?;
-    let v: serde_json::Value = serde_json::from_slice(&first).ok()?;
-    v.get("cwd").and_then(|c| c.as_str()).map(|s| s.to_string())
+    read_header_string(file, "cwd")
+}
+
+fn read_header_origin(file: &Path) -> Option<String> {
+    read_header_string(file, "origin")
+}
+
+fn read_header_parent_session(file: &Path) -> Option<String> {
+    read_header_string(file, "parentSession")
 }
 
 /// 会话头的 `agentPreset`（v2+ 起随头落盘；缺省 = 上游部署默认 standard）。
 pub fn read_header_agent_preset(file: &Path) -> Option<String> {
-    let first = read_first_line(file)?;
-    let v: serde_json::Value = serde_json::from_slice(&first).ok()?;
-    v.get("agentPreset")
-        .and_then(|c| c.as_str())
-        .map(|s| s.to_string())
+    read_header_string(file, "agentPreset")
 }
 
 // ---- web 行 ↔ SessionEvent ----
@@ -1702,7 +1858,7 @@ pub fn web_line_to_event(v: &serde_json::Value) -> Option<SessionEvent> {
     }
 }
 
-/// 本构建理解的事件词汇全集（上游 `KNOWN_SESSION_EVENT_TYPES`，0.1.5-alpha.1
+/// 本构建理解的事件词汇全集（上游 `KNOWN_SESSION_EVENT_TYPES`，0.4.0-alpha.1
 /// 对齐：新增 `system/message`（v3 system prompt 面节点）与 PTC 改名后的
 /// `tool/ptc-dispatch*`；v2 的 `tool/code-dispatch*` 保留——读旧代日志合法）。
 ///
@@ -1711,6 +1867,7 @@ pub fn web_line_to_event(v: &serde_json::Value) -> Option<SessionEvent> {
 /// 日志；标了 `ignorable`（纯信息性记录）则跳过。集合内的类型即便本骨架未
 /// 映射（approval/hook/team 等 web 宿主事件）也按已知忽略，不触发拒绝。
 pub const KNOWN_SESSION_EVENT_TYPES: &[&str] = &[
+    "action-cards/decision",
     "agent-preset/selected",
     "agent/inbox/spliced",
     "approval/asked",
@@ -1757,9 +1914,11 @@ pub const KNOWN_SESSION_EVENT_TYPES: &[&str] = &[
     "feedback/message-put",
     "developer/message",
     "deliverables/presented",
+    "environment/change",
     "team/member",
     "team/message/delivered",
     "team/message/queued",
+    "team/mode",
     "team/task",
     "todo/write",
     "tool-workflow/agent-end",
@@ -1776,6 +1935,8 @@ pub const KNOWN_SESSION_EVENT_TYPES: &[&str] = &[
     "turn/start",
     "user/message",
     "web/deepseek-search-llm-request",
+    "working-directory/change",
+    "workspace-root/change",
 ];
 
 /// 存储层 chunk 打包记录类型（web `packChunkRuns` 写盘形态，上游读取时经
@@ -2663,6 +2824,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn subagent_catalog_round_trips_through_web_row() {
         // 父所有的子 agent 发现事实：写形 {version:3, childId,
         // childCreatedAt, mode, name, label?}（label 缺省省略），读侧还原
@@ -3087,6 +3249,309 @@ mod tests {
         )
         .unwrap();
         assert!(rec.load(&id, Some("/tmp/ws")).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 上游 0.4.0-alpha.1 `packages/core/session/src/known-event-types.ts` 的
+    /// 全集（逐项照抄）。上游读侧对集合外的非 ignorable 类型整份拒读——本
+    /// 集合必须始终是它的超集，否则官方写出的会话在这里打不开。
+    const UPSTREAM_KNOWN_SESSION_EVENT_TYPES_0_4_0: &[&str] = &[
+        "action-cards/decision",
+        "agent-preset/selected",
+        "agent/inbox/spliced",
+        "approval/asked",
+        "approval/decided",
+        "approval/policy",
+        "assistant/attempt",
+        "assistant/message",
+        "command/done",
+        "command/run",
+        "compaction/end",
+        "compaction/prune",
+        "compaction/start",
+        "compaction/summary",
+        "deliverables/presented",
+        "developer/message",
+        "environment/change",
+        "feedback/message-delete",
+        "feedback/message-put",
+        "feedback/record",
+        "goal/change",
+        "hook/invoked",
+        "hook/result",
+        "image/offload",
+        "job/registered",
+        "job/settled",
+        "llm/retry",
+        "llm/retry-started",
+        "model/selection",
+        "permission/preset",
+        "plan/mode",
+        "request/context",
+        "request/header",
+        "sandbox/mode",
+        "schedule/change",
+        "session-log-deepseek/delivery-accepted",
+        "session/end-seed",
+        "session/title",
+        "session/title-llm-request",
+        "step/end",
+        "step/start",
+        "subagent/catalog",
+        "subagent/descriptor",
+        "subagent/model-selection-policy",
+        "system/message",
+        "team/member",
+        "team/message/delivered",
+        "team/message/queued",
+        "team/mode",
+        "team/task",
+        "todo/write",
+        "tool-workflow/agent-end",
+        "tool-workflow/agent-start",
+        "tool-workflow/run-end",
+        "tool-workflow/run-start",
+        "tool/call",
+        "tool/ptc-dispatch",
+        "tool/ptc-dispatch-start",
+        "tool/result",
+        "turn/end",
+        "turn/start",
+        "user/message",
+        "web/deepseek-search-llm-request",
+        "working-directory/change",
+        "workspace-root/change",
+        "workspace/changes",
+    ];
+
+    #[test]
+    fn known_vocabulary_covers_upstream_0_4_0() {
+        // 读侧：官方词汇的每个类型都必须在本构建集合内（缺一个 = 含该行的
+        // 官方会话整份拒读）。回归：working-directory/change（上游 10-06
+        // 起）、team/mode、workspace-root/change、action-cards/decision、
+        // environment/change 五型曾漏登记。
+        let missing: Vec<&str> = UPSTREAM_KNOWN_SESSION_EVENT_TYPES_0_4_0
+            .iter()
+            .filter(|t| !KNOWN_SESSION_EVENT_TYPES.contains(t))
+            .copied()
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "upstream event types missing from KNOWN_SESSION_EVENT_TYPES: {missing:?}"
+        );
+        // 写侧：本构建多出的类型只允许是读旧代日志用的历史词汇——它们只有
+        // 读臂（v2.rs 旧代解码器），写侧无产出点；上游当前词汇不含它们，
+        // 一旦被写出即遭官方拒读。
+        let extra: Vec<&str> = KNOWN_SESSION_EVENT_TYPES
+            .iter()
+            .filter(|t| !UPSTREAM_KNOWN_SESSION_EVENT_TYPES_0_4_0.contains(t))
+            .copied()
+            .collect();
+        assert_eq!(
+            extra,
+            ["assistant/chunk", "tool/code-dispatch", "tool/code-dispatch-start"],
+            "types beyond the upstream vocabulary must stay read-only legacy rows"
+        );
+    }
+
+    #[test]
+    fn official_rows_admitted_since_0_2_2_load_without_refusal() {
+        // 官方 0.2.2-rc.2 之后新写入的行型（目录/环境切换、团队模式、推荐
+        // 决策）落在本构建尚未映射的词汇上：必须按已知跳过、会话照常打开。
+        let dir = std::env::temp_dir().join(format!("dsh-persist-vocab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rec = SessionRecorder::new(dir.join("sessions"));
+        let id = SessionId::new("session-vocab");
+        rec.create(&id, "/tmp/ws", "standard").unwrap();
+        let file = rec.session_file(&id, "/tmp/ws");
+        let rows = [
+            serde_json::json!({"type": "working-directory/change", "seq": 0, "time": 1, "data": {"cwd": "/tmp/ws"}}),
+            serde_json::json!({"type": "workspace-root/change", "seq": 1, "time": 2, "data": {"cwd": "/tmp/ws"}}),
+            serde_json::json!({"type": "environment/change", "seq": 2, "time": 3, "data": {"id": "local"}}),
+            serde_json::json!({"type": "team/mode", "seq": 3, "time": 4, "data": {"mode": "collaborate"}}),
+            serde_json::json!({"type": "action-cards/decision", "seq": 4, "time": 5, "data": {"decision": "dismiss"}}),
+        ];
+        let mut buf = String::new();
+        for row in &rows {
+            buf.push_str(&row.to_string());
+            buf.push('\n');
+        }
+        rec.append_frame(&file, &buf).unwrap();
+        rec.load(&id, Some("/tmp/ws"))
+            .expect("rows of every upstream-known type must load (was: whole log refused)");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn first_line(file: &std::path::Path) -> serde_json::Value {
+        let bytes = zstd::decode_all(std::fs::File::open(file).unwrap()).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        serde_json::from_str(text.lines().next().unwrap()).unwrap()
+    }
+
+    /// 会话头的键序（上游 `encodeHeader` 的字面量序；与官方落盘样本逐键一致）。
+    const HEADER_KEY_ORDER: &[&str] = &[
+        "type",
+        "version",
+        "id",
+        "createdAt",
+        "cwd",
+        "parentSession",
+        "isSeeded",
+        "origin",
+        "delegationDepth",
+        "agentPreset",
+    ];
+
+    fn keys_of(header: &serde_json::Value) -> Vec<&str> {
+        header.as_object().unwrap().keys().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn session_header_mirrors_upstream_shape_and_key_order() {
+        let id = SessionId::new("session-shape");
+        // 全字段：键序 = 上游物理头行
+        let full = build_session_header(
+            &id,
+            &SessionHeaderMeta {
+                cwd: Some("/tmp/ws".into()),
+                parent_session: Some("session-parent".into()),
+                is_seeded: false,
+                origin: Some(SESSION_ORIGIN_SUBAGENT.into()),
+                delegation_depth: Some(1),
+                agent_preset: Some("standard".into()),
+            },
+        );
+        assert_eq!(keys_of(&full), HEADER_KEY_ORDER);
+        assert_eq!(full["version"], v2::SESSION_FORMAT_VERSION);
+        assert_eq!(full["delegationDepth"], 1);
+
+        // 可选字段缺省即省略；delegationDepth 缺省补 0 不省略（上游同）
+        let plain = build_session_header(
+            &id,
+            &SessionHeaderMeta {
+                agent_preset: Some("standard".into()),
+                ..SessionHeaderMeta::default()
+            },
+        );
+        assert_eq!(
+            keys_of(&plain),
+            ["type", "version", "id", "createdAt", "isSeeded", "delegationDepth", "agentPreset"]
+        );
+        assert_eq!(plain["delegationDepth"], 0);
+        assert_eq!(plain["isSeeded"], false);
+    }
+
+    #[test]
+    fn empty_cwd_is_omitted_and_lands_in_no_cwd_bucket() {
+        // 上游头校验：`cwd` 存在时必须是绝对路径——`"cwd": ""` 会被官方拒开；
+        // 无工作目录的会话落 `_no-cwd` 桶、头省略 `cwd`。
+        let dir = std::env::temp_dir().join(format!("dsh-persist-nocwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rec = SessionRecorder::new(dir.clone());
+        let id = SessionId::new("session-nocwd");
+        rec.create(&id, "", "standard").unwrap();
+        let file = dir.join("_no-cwd").join(id.as_str()).join("session.v4.jsonl.zstd");
+        assert!(file.exists(), "no-cwd session must live under _no-cwd");
+        let header = first_line(&file);
+        assert!(header.get("cwd").is_none(), "cwd must be omitted, got {header}");
+        assert!(!dir.join("--root--").exists(), "empty cwd must not fall into --root--");
+        rec.append(&id, "", &SessionEvent::SessionTitle {
+            title: "t".into(),
+            message_seqs: Vec::new(),
+            source: dsh_session::TitleSource::Fallback,
+        })
+        .unwrap();
+        assert_eq!(first_line(&file), header, "append must not rewrite the header");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn declared_child_persists_the_upstream_subagent_header() {
+        // 官方落盘样本（本机 ~/.dsh 真实子会话头）：{type, version, id,
+        // createdAt, cwd, parentSession, isSeeded:false, origin:"subagent",
+        // delegationDepth:1, agentPreset}
+        let dir = std::env::temp_dir().join(format!("dsh-persist-child-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rec = SessionRecorder::new(dir.clone());
+        let child = SessionId::new("0d1f2a3b-0000-4000-8000-000000000001");
+        rec.declare_child(&child, "session-parent", 1);
+        rec.append(&child, "/tmp/ws", &SessionEvent::SessionTitle {
+            title: "research".into(),
+            message_seqs: Vec::new(),
+            source: dsh_session::TitleSource::Fallback,
+        })
+        .unwrap();
+        let file = dir
+            .join(project_key("/tmp/ws"))
+            .join(child.as_str())
+            .join("session.v4.jsonl.zstd");
+        let header = first_line(&file);
+        assert_eq!(keys_of(&header), HEADER_KEY_ORDER);
+        assert_eq!(header["id"], child.as_str());
+        assert_eq!(header["cwd"], "/tmp/ws");
+        assert_eq!(header["parentSession"], "session-parent");
+        assert_eq!(header["origin"], "subagent");
+        assert_eq!(header["delegationDepth"], 1);
+        assert_eq!(header["isSeeded"], false);
+
+        // 登记只作用于首次落盘：已存在的会话头不被改写
+        let late = SessionId::new("session-late");
+        rec.create(&late, "/tmp/ws", "standard").unwrap();
+        rec.declare_child(&late, "session-parent", 1);
+        let before = first_line(&rec.session_file(&late, "/tmp/ws"));
+        rec.append(&late, "/tmp/ws", &SessionEvent::SessionTitle {
+            title: "x".into(),
+            message_seqs: Vec::new(),
+            source: dsh_session::TitleSource::Fallback,
+        })
+        .unwrap();
+        assert_eq!(first_line(&rec.session_file(&late, "/tmp/ws")), before);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn list_hides_subagent_and_side_sessions_but_keeps_rewind_children() {
+        // 上游 session-controller list.ts：`origin !== 'subagent' && origin !== 'side'`。
+        let dir = std::env::temp_dir().join(format!("dsh-persist-origins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rec = SessionRecorder::new(dir.clone());
+        let mk = |id: &str, origin: Option<&str>| {
+            rec.create_with_meta(
+                &SessionId::new(id),
+                "/tmp/ws",
+                &SessionHeaderMeta {
+                    cwd: Some("/tmp/ws".into()),
+                    parent_session: origin.map(|_| "session-src".to_string()),
+                    origin: origin.map(str::to_string),
+                    agent_preset: Some("standard".into()),
+                    ..SessionHeaderMeta::default()
+                },
+            )
+            .unwrap();
+        };
+        mk("session-top", None);
+        mk("11111111-1111-4111-8111-111111111111", Some("subagent"));
+        mk("22222222-2222-4222-8222-222222222222", Some("side"));
+        mk("33333333-3333-4333-8333-333333333333", Some("rewind"));
+        // 早先本构建写的子会话：裸 id、头无 origin——保持不列
+        mk("44444444-4444-4444-8444-444444444444", None);
+        // 官方删除中的改名残骸与耐久建目录暂存：带完整日志也不列
+        let bucket = dir.join(project_key("/tmp/ws"));
+        std::fs::create_dir_all(bucket.join("session-live~deleting-abc123def456")).unwrap();
+        std::fs::copy(
+            rec.session_file(&SessionId::new("session-top"), "/tmp/ws"),
+            bucket.join("session-live~deleting-abc123def456").join("session.v4.jsonl.zstd"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(bucket.join(".dsh-mkdir-7f3a9c")).unwrap();
+        let mut listed: Vec<String> = rec.list().unwrap().into_iter().map(|e| e.id.as_str().to_string()).collect();
+        listed.sort();
+        assert_eq!(listed, ["33333333-3333-4333-8333-333333333333", "session-top"]);
+        let rewind = rec.list().unwrap().remove(0);
+        assert_eq!(rewind.origin.as_deref(), Some("rewind"));
+        assert_eq!(rewind.parent_session.as_deref(), Some("session-src"));
+        assert!(is_hidden_origin(Some("subagent")) && is_hidden_origin(Some("side")));
+        assert!(!is_hidden_origin(Some("rewind")) && !is_hidden_origin(None));
         std::fs::remove_dir_all(&dir).ok();
     }
 

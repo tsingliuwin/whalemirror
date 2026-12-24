@@ -280,21 +280,26 @@ impl DeepSeekAdapter {
         }
     }
 
+    /// HTTP 状态 → 失败码（上游 `transport.ts` 分类：402 或额度类详情 → QUOTA；
+    /// 401/403 → 凭据；429 → RATE_LIMIT；408 → TIMEOUT；其余 4xx → INVALID_REQUEST；
+    /// 5xx → SERVER）。
     fn classify_http_failure(status: u16, detail: &str) -> LlmFailure {
-        let code = if dsh_llm::is_quota_exceeded(detail) {
+        let code = if dsh_llm::is_quota_exceeded(detail) || status == 402 {
             dsh_llm::QUOTA
         } else if dsh_llm::is_context_window_exceeded(detail) {
             dsh_llm::CONTEXT_WINDOW_EXCEEDED
         } else if status == 401 || status == 403 {
             dsh_llm::INVALID_CREDENTIAL
         } else if status == 429 {
-            "RATE_LIMIT"
+            dsh_llm::RATE_LIMIT
         } else if status == 408 {
             dsh_llm::TIMEOUT
         } else if (400..500).contains(&status) {
             // 其余 4xx（400/404/413/422 等）是确定性拒绝，
             // 重试同请求必然复现，标为不可重试的 INVALID_REQUEST。
             dsh_llm::INVALID_REQUEST
+        } else if status >= 500 {
+            dsh_llm::SERVER
         } else {
             dsh_llm::UNKNOWN
         };
@@ -336,7 +341,7 @@ impl DeepSeekAdapter {
                     Some(Err(e)) => {
                         yield StreamChunk::finish_error(LlmFailure {
                             message: format!("transport failure: {e}"),
-                            code: dsh_llm::UNKNOWN.to_string(),
+                            code: dsh_llm::TRANSPORT.to_string(),
                             status: None,
                             provider_retry_after_ms: None,
                             request_id: None,
@@ -408,7 +413,7 @@ impl LlmAdapter for DeepSeekAdapter {
             .json(&body)
             .send()
             .await
-            .map_err(|e| LlmError::new(format!("request failed: {e}"), dsh_llm::UNKNOWN))?;
+            .map_err(|e| LlmError::new(format!("request failed: {e}"), dsh_llm::TRANSPORT))?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -661,5 +666,45 @@ mod tests {
         let policy = dsh_llm::ResolvedRetryPolicy::default();
         assert!(!policy.is_retryable(&f.code));
         assert!(policy.is_retryable(&rl.code));
+    }
+
+    /// 瞬时故障的编码与默认重试集（上游 `transport.ts` 分类 +
+    /// `retry-policy.ts` DEFAULT_RETRYABLE_CODES）：5xx → SERVER、402 → QUOTA、
+    /// 发送/流中传输失败 → TRANSPORT。此前 5xx 与传输失败都编码为 UNKNOWN，
+    /// 只因 UNKNOWN 恰在可重试集里才被重试。
+    #[test]
+    fn transient_failures_use_upstream_codes_and_default_retry_set() {
+        let server = DeepSeekAdapter::classify_http_failure(503, r#"{"error":{"type":"api_error"}}"#);
+        assert_eq!(server.code, dsh_llm::SERVER);
+        assert_eq!(server.status, Some(503));
+        assert_eq!(DeepSeekAdapter::classify_http_failure(500, "boom").code, dsh_llm::SERVER);
+        let quota = DeepSeekAdapter::classify_http_failure(402, "insufficient balance");
+        assert_eq!(quota.code, dsh_llm::QUOTA);
+
+        let policy = dsh_llm::ResolvedRetryPolicy::default();
+        for code in [dsh_llm::SERVER, dsh_llm::TRANSPORT, dsh_llm::RATE_LIMIT, dsh_llm::TIMEOUT, dsh_llm::EMPTY_RESPONSE] {
+            assert!(policy.is_retryable(code), "{code} is transient and retried by default");
+        }
+        for code in [dsh_llm::QUOTA, dsh_llm::INVALID_REQUEST, dsh_llm::INVALID_CREDENTIAL, dsh_llm::UNKNOWN] {
+            assert!(!policy.is_retryable(code), "{code} must not be retried by default");
+        }
+        assert_eq!(
+            dsh_llm::ResolvedRetryPolicy::DEFAULT_RETRYABLE_CODES,
+            [
+                dsh_llm::EMPTY_RESPONSE,
+                dsh_llm::INVALID_TOOL_ARGUMENTS,
+                dsh_llm::RATE_LIMIT,
+                dsh_llm::SERVER,
+                dsh_llm::TIMEOUT,
+                dsh_llm::TRANSPORT,
+            ]
+        );
+        let dsh_llm::ResolvedRetryPolicy::Normal { max_retries, initial_delay_ms, max_delay_ms, jitter_ratio, .. } =
+            policy
+        else {
+            panic!("default policy is the normal mode");
+        };
+        assert_eq!((max_retries, initial_delay_ms, max_delay_ms), (5, 500, 10_000));
+        assert!((jitter_ratio - 0.1).abs() < 1e-9);
     }
 }

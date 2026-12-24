@@ -87,31 +87,50 @@ impl Tool for ShellTool {
                    be stripped. The working directory is already the session workspace root: do \
                    not `cd` first, and use Windows-style paths.",
         };
-        ToolDefinition {
-            // 上游 tool-bash name 'bash'：模型按上游习惯直呼名（同 read/write
-            // 名形对齐）；旧会话日志 name="shell" 的调用回放归类双名兼容
-            name: "bash".into(),
-            description: format!("Execute a bash command and return its combined stdout and stderr. {shell_line}"),
-            parameters: if self.jobs.is_some() {
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "command": { "type": "string", "description": "The command line to run." },
-                        "timeout_ms": { "type": "integer", "description": format!("Foreground timeout in milliseconds (default {}, max {}).", self.default_timeout_ms, self.max_timeout_ms) },
-                        "run_in_background": { "type": "boolean", "description": "Run in the background and return a job id immediately (collect with job_output, stop with job_kill). No timeout applies." }
-                    },
-                    "required": ["command"]
-                })
+        // 上游 tool-bash name 'bash'：模型按上游习惯直呼名（同 read/write
+        // 名形对齐）；旧会话日志 name="shell" 的调用回放归类双名兼容
+        let description = format!(
+            "Execute a bash command and return its combined stdout and stderr. {shell_line} \
+             Each call runs in a fresh shell; pass `workdir` instead of using `cd`. \
+             Provide `description` before `command` in the arguments. \
+             Before any delete or move, verify that the resolved absolute target path is \
+             the intended one; never run it against a computed path you have not checked. \
+             An unset variable expands to an empty string, so guard variables in such paths \
+             with `${{VAR:?}}`."
+        );
+        // 参数名对齐上游（`timeoutMs` / `workdir`）；模型面 schema 把
+        // `description` 列为必填，执行时允许省略（上游同：兼容回放）。
+        let timeout = {
+            let text = if self.jobs.is_some() {
+                "Timeout in milliseconds. On expiry the command moves to the background as a job instead of being killed."
             } else {
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "command": { "type": "string", "description": "The command line to run." },
-                        "timeout_ms": { "type": "integer", "description": format!("Foreground timeout in milliseconds (default {}, max {}).", self.default_timeout_ms, self.max_timeout_ms) }
-                    },
-                    "required": ["command"]
-                })
+                "Timeout in milliseconds. The command is killed on expiry."
+            };
+            format!("{text} (default {}, max {})", self.default_timeout_ms, self.max_timeout_ms)
+        };
+        let mut properties = json!({
+            "description": {
+                "type": "string",
+                "description": "Clear, concise description of what this command does in active voice, 5-10 words (shown in the UI). Examples: \"ls\" → \"List files in current directory\"; \"git status\" → \"Show working tree status\"; \"npm install\" → \"Install package dependencies\"."
             },
+            "command": { "type": "string", "description": "The bash command to execute." },
+            "timeoutMs": { "type": "number", "description": timeout },
+            "workdir": { "type": "string", "description": "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it." }
+        });
+        if self.jobs.is_some() {
+            properties["run_in_background"] = json!({
+                "type": "boolean",
+                "description": "Run in the background and return a job id immediately (collect with job_output, stop with job_kill). No timeout applies."
+            });
+        }
+        ToolDefinition {
+            name: "bash".into(),
+            description,
+            parameters: json!({
+                "type": "object",
+                "properties": properties,
+                "required": ["description", "command"]
+            }),
         }
     }
 
@@ -120,6 +139,31 @@ impl Tool for ShellTool {
         if command.trim().is_empty() {
             return ToolExecutionResult::error("command must be a non-empty string");
         }
+        // 上游 validate：给了 description 则不能是空白；timeoutMs 须为正数
+        if let Some(description) = input.arguments.get("description") {
+            if description.as_str().is_none_or(|d| d.trim().is_empty()) {
+                return ToolExecutionResult::error("invalid description: expected a non-empty string");
+            }
+        }
+        let raw_timeout = input
+            .arguments
+            .get("timeoutMs")
+            .or_else(|| input.arguments.get("timeout_ms"));
+        let timeout_ms = match raw_timeout {
+            None => self.default_timeout_ms,
+            Some(v) => match v.as_f64() {
+                Some(n) if n.is_finite() && n > 0.0 => (n as u64).clamp(1, self.max_timeout_ms),
+                _ => {
+                    return ToolExecutionResult::error(format!(
+                        "invalid timeoutMs: expected a positive number, got {v}"
+                    ));
+                }
+            },
+        };
+        let workdir = match call_workdir(&self.workdir, input.arguments.get("workdir")) {
+            Ok(workdir) => workdir,
+            Err(error) => return ToolExecutionResult::error(error),
+        };
         // 后台分支（上游 tool-bash run_in_background）：注册成作业、立刻回 id
         if input.arguments.get("run_in_background").and_then(|v| v.as_bool()) == Some(true) {
             let Some(caller) = self.jobs.clone() else {
@@ -127,10 +171,9 @@ impl Tool for ShellTool {
                     "background jobs unavailable: load dsh-jobs and its job tools",
                 );
             };
-            return match start_background_job(&caller, &command, &self.workdir) {
+            return match start_background_job(&caller, &command, &workdir) {
                 Ok(id) => {
-                    let cwd = self
-                        .workdir
+                    let cwd = workdir
                         .get()
                         .map(|p| p.display().to_string())
                         .unwrap_or_default();
@@ -153,18 +196,12 @@ impl Tool for ShellTool {
                 Err(error) => ToolExecutionResult::error(format!("spawn failed: {error}")),
             };
         }
-        let timeout_ms = input
-            .arguments
-            .get("timeout_ms")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(self.default_timeout_ms)
-            .clamp(1, self.max_timeout_ms);
         // 前台也过注册表（上游 tool-bash waitOnJob 同构）：满窗未完不杀——
         // 整段转后台（promoted），job_output 从当前输出无缝接续；窗内完成
         // 则移除记录（模型没见过 id）走前台渲染。无注册表回退旧路径（超时
         // 杀进程——登记偏差，随 jobs 缺席组合）。
         if let Some(caller) = self.jobs.clone() {
-            let id = match start_background_job(&caller, &command, &self.workdir) {
+            let id = match start_background_job(&caller, &command, &workdir) {
                 Ok(id) => id,
                 Err(error) => return ToolExecutionResult::error(format!("spawn failed: {error}")),
             };
@@ -208,8 +245,33 @@ impl Tool for ShellTool {
             ));
             return ToolExecutionResult::text(text);
         }
-        run(&command, timeout_ms, &self.workdir).await
+        run(&command, timeout_ms, &workdir).await
     }
+}
+
+/// 调用级工作目录（上游 `workdir`）：缺省 = 会话工作区；相对路径按工作区
+/// 解析。返回独立的句柄——绝不改动会话共享的那一个。
+fn call_workdir(
+    session: &dsh_tools::Workdir,
+    arg: Option<&serde_json::Value>,
+) -> Result<dsh_tools::Workdir, String> {
+    let Some(arg) = arg else {
+        return Ok(session.clone());
+    };
+    let Some(raw) = arg.as_str() else {
+        return Err("invalid workdir: expected a string".to_string());
+    };
+    let path = std::path::Path::new(raw);
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        session
+            .get()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default()
+            .join(path)
+    };
+    Ok(dsh_tools::Workdir::with_value(resolved))
 }
 
 /// 后台命令的注册表接线：拉起子进程、把 stdout/stderr 逐块泵进输出环、
@@ -495,6 +557,97 @@ mod tests {
         // 上游名形对齐锁：tool-bash name 'bash'（曾为 'shell'——模型直呼
         // bash 会吃 no tool）
         assert_eq!(ShellTool::default().definition().name, "bash");
+    }
+
+    #[test]
+    fn schema_uses_upstream_parameter_names() {
+        // 上游 tool-bash 的参数面：`description` + `command` 必填、`timeoutMs`、
+        // `workdir`。模型按这套名字调用——此前本端叫 `timeout_ms` 且没有
+        // `description`，与模型习得的 schema 对不上。
+        let def = ShellTool::default().definition();
+        let props = def.parameters["properties"].as_object().unwrap();
+        for key in ["description", "command", "timeoutMs", "workdir"] {
+            assert!(props.contains_key(key), "schema must advertise {key}");
+        }
+        assert!(props.get("timeout_ms").is_none(), "the advertised spelling is timeoutMs");
+        let required: Vec<&str> = def.parameters["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(required, ["description", "command"]);
+        assert!(def.description.contains("Provide `description` before `command` in the arguments."));
+        assert!(def.description.contains("pass `workdir` instead of using `cd`"));
+    }
+
+    fn text_of(result: &ToolExecutionResult) -> String {
+        result
+            .content
+            .iter()
+            .find_map(|b| match b {
+                dsh_llm::ContentBlock::Text { text } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn timeout_argument_accepts_upstream_and_legacy_names() {
+        let tool = ShellTool::new(5000, 10000);
+        // 上游名 `timeoutMs`：短窗覆盖生效（sleep 5 在 200ms 预算内超时）
+        let upstream = tool
+            .execute(&input(r#"{"description": "Sleep", "command": "sleep 5", "timeoutMs": 200}"#))
+            .await;
+        assert!(upstream.is_error, "timeoutMs must override the default window");
+        // 旧名 `timeout_ms`：历史会话回放与旧调用仍可用
+        let legacy = tool
+            .execute(&input(r#"{"command": "sleep 5", "timeout_ms": 200}"#))
+            .await;
+        assert!(legacy.is_error, "legacy timeout_ms keeps working");
+        // 非正数按上游文案拒绝
+        let bad = tool.execute(&input(r#"{"command": "echo hi", "timeoutMs": 0}"#)).await;
+        assert!(bad.is_error);
+        assert!(
+            text_of(&bad).contains("invalid timeoutMs: expected a positive number"),
+            "{}",
+            text_of(&bad)
+        );
+        // 给了 description 就不能是空白（上游 validate 同文案）
+        let blank = tool.execute(&input(r#"{"command": "echo hi", "description": "  "}"#)).await;
+        assert!(blank.is_error);
+        assert!(
+            text_of(&blank).contains("invalid description: expected a non-empty string"),
+            "{}",
+            text_of(&blank)
+        );
+        // 省略 description 的调用照常执行（上游：兼容回放）
+        let omitted = tool.execute(&input(r#"{"command": "echo hi"}"#)).await;
+        assert!(!omitted.is_error, "{omitted:?}");
+    }
+
+    #[tokio::test]
+    async fn workdir_argument_resolves_without_touching_the_session_handle() {
+        let root = std::env::temp_dir().join("dsh-shell-cwd-root");
+        let sub = root.join("dsh-shell-cwd-sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let tool = ShellTool::default().with_workdir(dsh_tools::Workdir::with_value(root.clone()));
+        let command = if shell_kind() == "bash" { "pwd" } else { "cd" };
+        // 相对路径按会话工作区解析
+        let args = json!({ "command": command, "workdir": "dsh-shell-cwd-sub" });
+        let relative = tool.execute(&input(&args.to_string())).await;
+        let text = text_of(&relative);
+        assert!(text.contains("dsh-shell-cwd-sub"), "relative workdir resolves against the workspace: {text}");
+        // 绝对路径原样使用
+        let args = json!({ "command": command, "workdir": sub.display().to_string() });
+        let absolute = tool.execute(&input(&args.to_string())).await;
+        assert!(text_of(&absolute).contains("dsh-shell-cwd-sub"), "{}", text_of(&absolute));
+        // 会话共享的工作目录句柄不被单次调用改动
+        assert_eq!(tool.workdir.get(), Some(root.clone()));
+        // 非字符串拒绝
+        let bad = tool.execute(&input(r#"{"command": "echo hi", "workdir": 3}"#)).await;
+        assert!(bad.is_error && text_of(&bad).contains("invalid workdir: expected a string"));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]

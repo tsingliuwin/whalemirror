@@ -8,7 +8,7 @@ use crate::types::LlmFailure;
 use std::sync::LazyLock;
 
 /// Stable machine-routable failure codes. Route on these, never by parsing a
-/// message.
+/// message. Names follow the upstream `LLM_FAILURE_CODES` catalog.
 pub const NO_ADAPTER: &str = "NO_ADAPTER";
 pub const DUPLICATE_ADAPTER: &str = "DUPLICATE_ADAPTER";
 pub const REGISTRATION_DISPOSED: &str = "REGISTRATION_DISPOSED";
@@ -25,6 +25,16 @@ pub const INVARIANT: &str = "INVARIANT";
 pub const TIMEOUT: &str = "TIMEOUT";
 pub const ABORTED: &str = "ABORTED";
 pub const UNKNOWN: &str = "UNKNOWN";
+/// Provider asked for backoff (HTTP 429 / `rate_limit_error`).
+pub const RATE_LIMIT: &str = "RATE_LIMIT";
+/// Provider-side failure (HTTP 5xx / `api_error` / `overloaded_error`).
+pub const SERVER: &str = "SERVER";
+/// Request could not be sent or the response body failed mid-stream.
+pub const TRANSPORT: &str = "TRANSPORT";
+/// The model answered with a refusal instead of content.
+pub const CONTENT_REFUSED: &str = "CONTENT_REFUSED";
+/// A tool call arrived with arguments that do not satisfy the tool schema.
+pub const INVALID_TOOL_ARGUMENTS: &str = "INVALID_TOOL_ARGUMENTS";
 
 /// The harness error base for the LLM layer: message + code + `LlmFailure`.
 /// The failure facts are boxed to keep the `Result` `Err` variant small.

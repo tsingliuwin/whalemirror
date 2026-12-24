@@ -24,6 +24,26 @@ pub fn merge_provider_defs(
     providers
 }
 
+/// 模型条目里输入模态的键名：上游 `PiAiModelProfile.input`（`"text"` /
+/// `"image"`）。官方端只认这个键。
+pub const MODEL_INPUT_KEY: &str = "input";
+
+/// 读模型条目的输入模态：`input` 为准；旧版 rustdsh 写过的 `modalities`
+/// 只作回退（上游 schema 非严格、会忽略它——两端读写此前从未对上：
+/// 官方配置的图片输入模型在本端丢失图片能力，本端配置的在官方端同样）。
+pub fn model_input_modalities(model: &serde_yaml::Value) -> Vec<String> {
+    [MODEL_INPUT_KEY, "modalities"]
+        .iter()
+        .filter_map(|key| model.get(key))
+        .find_map(|v| v.as_sequence())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,5 +97,28 @@ mod tests {
         let defs = vec![("deepseek-official".to_string(), mapping(&[("api", "anthropic-messages")]))];
         let merged = merge_provider_defs(None, defs, &[]);
         assert_eq!(merged.len(), 1);
+    }
+
+    #[test]
+    fn model_input_reads_the_upstream_key_and_falls_back_to_legacy() {
+        let parse = |yaml: &str| serde_yaml::from_str::<serde_yaml::Value>(yaml).unwrap();
+        // 官方写形
+        assert_eq!(
+            model_input_modalities(&parse("input: [text, image]\n")),
+            ["text", "image"]
+        );
+        // 两键并存以 `input` 为准
+        assert_eq!(
+            model_input_modalities(&parse("input: [text]\nmodalities: [text, image]\n")),
+            ["text"]
+        );
+        // 旧版 rustdsh 写形
+        assert_eq!(
+            model_input_modalities(&parse("modalities: [text, image]\n")),
+            ["text", "image"]
+        );
+        // 未声明（上游解释为沿用目录能力）→ 空
+        assert!(model_input_modalities(&parse("id: m\n")).is_empty());
+        assert_eq!(MODEL_INPUT_KEY, "input");
     }
 }

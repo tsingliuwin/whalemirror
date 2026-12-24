@@ -662,14 +662,9 @@ pub(crate) const PROVIDER_CATALOG: &[ProviderCatalogEntry] = &[
     ProviderCatalogEntry { id: "zai", name: "ZAI", base_url: "", model: "" },
 ];
 
-/// 工作区（web workspace.json 的 tables.workspaces 行）。
-#[derive(Clone)]
-pub(crate) struct WorkspaceInfo {
-    pub(crate) id: String,
-    pub(crate) title: String,
-    pub(crate) path: String,
-    pub(crate) session_ids: Vec<String>,
-}
+/// 工作区（web workspace.json 的 tables.workspaces 行；读写面见
+/// [`dsh_gpui::workspace_store`]——v2 `path` 行与 v3 `defaultEnvironmentId` 行）。
+pub(crate) type WorkspaceInfo = dsh_gpui::workspace_store::WorkspaceInfo;
 
 /// 当前时刻的 UTC RFC3339（毫秒，web createdAt/updatedAt 的同一形制）。
 pub(crate) fn iso8601_now() -> String {
@@ -695,6 +690,16 @@ pub(crate) fn iso8601_now() -> String {
     format!("{year:04}-{month:02}-{d:02}T{h:02}:{m:02}:{sec:02}.{millis:03}Z")
 }
 
+/// `behavior:progress-updates` 提示节（上游 context/progress-updates，
+/// standard 预设默认启用）：开工前与自然的检查点给用户 1–2 句进展。
+fn add_progress_updates_section(prompt: &dsh_system_prompt::SystemPrompt) -> dsh_llm::Disposer {
+    prompt.add_section(dsh_system_prompt::PromptSection {
+        name: "behavior:progress-updates".into(),
+        order: prompt.get_section_order(dsh_system_prompt::PromptSectionOrderName::BehaviorProgressUpdates),
+        text: "Send the user a 1–2 sentence update before starting and at natural checkpoints so they can follow along. Say what you just found or finished, and what you're doing next.".into(),
+    })
+}
+
 /// 读 web 共享的全局归档集（workspace.json global.archivedSessionIds）。
 pub(crate) fn load_archived_ids() -> Vec<String> {
     let path = dsh_home().join("storages").join("workspace.json");
@@ -717,13 +722,7 @@ pub(crate) fn archive_session_doc(id: &str) {
     let mut doc: serde_json::Value = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| {
-            serde_json::json!({
-                "unit": {"name": "workspace", "version": 2},
-                "global": {"initialized": true, "workspaceIds": [], "archivedSessionIds": []},
-                "tables": {"workspaces": {}}
-            })
-        });
+        .unwrap_or_else(dsh_gpui::workspace_store::empty_workspace_doc);
     if let Some(g) = doc.get_mut("global").and_then(|g| g.as_object_mut()) {
         let entry = g
             .entry("archivedSessionIds".to_string())
@@ -745,83 +744,24 @@ pub(crate) fn load_workspaces() -> Vec<WorkspaceInfo> {
     let path = dsh_home().join("storages").join("workspace.json");
     let Ok(raw) = std::fs::read_to_string(&path) else { return Vec::new() };
     let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else { return Vec::new() };
-    let order: Vec<String> = doc
-        .get("global")
-        .and_then(|g| g.get("workspaceIds"))
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
-        .unwrap_or_default();
-    let tables = doc.get("tables").and_then(|tt| tt.get("workspaces"));
-    let mut out = Vec::new();
-    for id in &order {
-        if let Some(row) = tables.and_then(|w| w.get(id)) {
-            out.push(WorkspaceInfo {
-                id: id.clone(),
-                title: row.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-                path: row.get("path").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-                session_ids: row
-                    .get("sessionIds")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-                    .unwrap_or_default(),
-            });
-        }
-    }
-    out
+    dsh_gpui::workspace_store::load_workspaces_from(&doc)
 }
 
-/// 把内存工作区树写回 workspace.json（保留其它字段）。
+/// 把内存工作区树写回 workspace.json（保留其它字段；行形跟随文档——
+/// v3 文档成对维护环境记录，见 [`dsh_gpui::workspace_store::apply_workspaces`]）。
+/// 文档戳不在本构建认识的版本集内时不写（更新版本官方端的文档）。
 pub(crate) fn save_workspaces(workspaces: &[WorkspaceInfo]) {
+    use dsh_gpui::workspace_store::{apply_workspaces, empty_workspace_doc};
     let dir = dsh_home().join("storages");
     let path = dir.join("workspace.json");
     let _ = std::fs::create_dir_all(&dir);
     let mut doc: serde_json::Value = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| serde_json::json!({
-            "unit": { "name": "workspace", "version": 2 },
-            "global": { "initialized": true, "workspaceIds": [], "archivedSessionIds": [] },
-            "tables": { "workspaces": {} },
-        }));
-    let ids: Vec<serde_json::Value> = workspaces
-        .iter()
-        .map(|w| serde_json::Value::String(w.id.clone()))
-        .collect();
-    if let Some(g) = doc.get_mut("global") {
-        g.as_object_mut().map(|o| {
-            o.insert("workspaceIds".into(), serde_json::Value::Array(ids));
-        });
-    }
-    // web 写的工作区行带 createdAt/updatedAt：写回时原样保留（新工作区
-    // 用当前时刻补齐），否则每次 rust 保存都会抹掉 web 的元数据
-    let old_table: serde_json::Map<String, serde_json::Value> = doc
-        .get("tables")
-        .and_then(|tt| tt.get("workspaces"))
-        .and_then(|w| w.as_object())
-        .cloned()
-        .unwrap_or_default();
-    let now = iso8601_now();
-    let mut table = serde_json::Map::new();
-    for w in workspaces {
-        let prev = old_table.get(&w.id).cloned().unwrap_or(serde_json::json!({}));
-        let mut row = serde_json::Map::new();
-        for (k, v) in prev.as_object().map(|o| o.iter()).into_iter().flatten() {
-            if k != "path" && k != "title" && k != "sessionIds" {
-                row.insert(k.clone(), v.clone());
-            }
-        }
-        row.entry("createdAt".to_string())
-            .or_insert_with(|| serde_json::json!(now));
-        row.insert("updatedAt".to_string(), serde_json::json!(now));
-        row.insert("path".into(), serde_json::json!(w.path));
-        row.insert("title".into(), serde_json::json!(w.title));
-        row.insert("sessionIds".into(), serde_json::json!(w.session_ids));
-        table.insert(w.id.clone(), serde_json::Value::Object(row));
-    }
-    if let Some(tt) = doc.get_mut("tables") {
-        tt.as_object_mut().map(|o| {
-            o.insert("workspaces".into(), serde_json::Value::Object(table));
-        });
+        .unwrap_or_else(empty_workspace_doc);
+    if let Err(err) = apply_workspaces(&mut doc, workspaces, &iso8601_now()) {
+        eprintln!("workspace.json not saved: {err:?}");
+        return;
     }
     if let Ok(json) = serde_json::to_string_pretty(&doc) {
         let _ = std::fs::write(&path, json);
@@ -1026,15 +966,7 @@ fn load_user_config() -> (AppSettings, String, String, bool, String) {
                                 context_window: m.get("contextWindow").and_then(|n| n.as_u64()).map(|n| n.to_string()).unwrap_or_default(),
                                 max_tokens: m.get("maxTokens").and_then(|n| n.as_u64()).map(|n| n.to_string()).unwrap_or_default(),
                                 reasoning_efforts: parse_reasoning_efforts(m.get("reasoningEfforts")),
-                                modalities: m
-                                    .get("modalities")
-                                    .and_then(|v| v.as_sequence())
-                                    .map(|a| {
-                                        a.iter()
-                                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default(),
+                                modalities: dsh_gpui::settings_merge::model_input_modalities(m),
                             })
                         })
                         .collect()
@@ -1147,7 +1079,7 @@ fn persist_user_config(
                 }
                 if !m.modalities.is_empty() {
                     row.insert(
-                        "modalities".into(),
+                        dsh_gpui::settings_merge::MODEL_INPUT_KEY.into(),
                         serde_yaml::Value::Sequence(
                             m.modalities.iter().map(|v| serde_yaml::Value::String(v.clone())).collect(),
                         ),
@@ -4067,6 +3999,7 @@ impl AppView {
                 text: shell_text,
             });
         }
+        let _ = add_progress_updates_section(&toolkit.prompt);
         let _ = toolkit.prompt.add_section(dsh_system_prompt::PromptSection {
             name: "tool:grep".into(),
             order: toolkit.prompt.get_section_order(dsh_system_prompt::PromptSectionOrderName::ToolGrep),
@@ -6025,6 +5958,7 @@ impl AppView {
             });
         }
         // grep/glob 引导 section（主 agent 同文）
+        let _ = add_progress_updates_section(&toolkit.prompt);
         let _ = toolkit.prompt.add_section(dsh_system_prompt::PromptSection {
             name: "tool:grep".into(),
             order: toolkit.prompt.get_section_order(dsh_system_prompt::PromptSectionOrderName::ToolGrep),
@@ -12165,6 +12099,9 @@ fn main() {
             dsh_fs::FsMode::WorkspaceWrite,
         ),
     })));
+    // behavior:progress-updates section（standard 预设默认启用）：主 agent 与
+    // 各 runtime 同文
+    let _progress_section = add_progress_updates_section(&prompt);
     // 工作区指令（AGENTS.md 兼容）section：随工作区切换重建；启动时尚无
     // 工作区，先注册空壳位次，首次 sync_fs_sandbox 换成实际内容
     let workspace_instructions = std::cell::RefCell::new(Some(prompt.add_section(dsh_system_prompt::PromptSection {
@@ -12930,6 +12867,15 @@ fn main() {
             let cwd = cwd_slot.lock().unwrap().clone();
             let _ = recorder.append(id, &cwd, event);
             let _ = child_activity.send(id.as_str().to_string());
+        })
+    });
+    // 子会话身份（上游 childSessionMeta）：首次落盘前登记，子会话头带
+    // `parentSession` / `origin: "subagent"` / `delegationDepth`——官方端据此
+    // 把它归为子代理会话（左侧栏隐藏、请求头标记），不再当顶层会话列出。
+    subagent_tool.set_child_identity({
+        let recorder = Arc::clone(&recorder);
+        Arc::new(move |id: &dsh_llm::types::SessionId, origin: &dsh_subagent::ChildOrigin| {
+            recorder.declare_child(id, origin.parent_session.as_str(), origin.delegation_depth);
         })
     });
     subagent_tool.set_parent_link(Arc::clone(&agent));

@@ -586,24 +586,32 @@ pub enum ResolvedRetryPolicy {
 }
 
 impl Default for ResolvedRetryPolicy {
-    /// The normal default of five retries.
+    /// The normal default of five retries (upstream `retry-policy.ts`:
+    /// maxRetries 5 / initialDelayMs 500 / maxDelayMs 10000 / jitter 0.1).
     fn default() -> Self {
         Self::Normal {
             max_retries: 5,
             retryable_codes: Self::DEFAULT_RETRYABLE_CODES.iter().map(|s| s.to_string()).collect(),
-            initial_delay_ms: 1_000,
-            max_delay_ms: 60_000,
+            initial_delay_ms: 500,
+            max_delay_ms: 10_000,
             jitter_ratio: 0.1,
         }
     }
 }
 
 impl ResolvedRetryPolicy {
-    /// Transient codes retried by default. Terminal codes
-    /// (`INVALID_CREDENTIAL`, `CONTEXT_WINDOW_EXCEEDED`, `QUOTA`, `ABORTED`)
-    /// are deliberately absent.
-    pub const DEFAULT_RETRYABLE_CODES: &'static [&'static str] =
-        &["RATE_LIMIT", "TIMEOUT", "EMPTY_RESPONSE", "UNKNOWN"];
+    /// Transient codes retried by default (upstream `DEFAULT_RETRYABLE_CODES`).
+    /// Terminal codes (`INVALID_CREDENTIAL`, `CONTEXT_WINDOW_EXCEEDED`,
+    /// `QUOTA`, `INVALID_REQUEST`, `ABORTED`) and unclassified failures
+    /// (`UNKNOWN`) are deliberately absent.
+    pub const DEFAULT_RETRYABLE_CODES: &'static [&'static str] = &[
+        crate::error::EMPTY_RESPONSE,
+        crate::error::INVALID_TOOL_ARGUMENTS,
+        crate::error::RATE_LIMIT,
+        crate::error::SERVER,
+        crate::error::TIMEOUT,
+        crate::error::TRANSPORT,
+    ];
 
     /// Whether a failure with `code` may be retried under this policy.
     pub fn is_retryable(&self, code: &str) -> bool {

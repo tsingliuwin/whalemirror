@@ -20,8 +20,8 @@ pub const WORKTREE_DIRECTORY: &str = ".agents/worktrees";
 /// 分支/目录名前缀（上游 Config.namePrefix 默认）。
 pub const NAME_PREFIX: &str = "dsh-";
 
-/// 单步 git 的前台超时（上游 Config.timeoutMs 默认 60s）。
-const GIT_TIMEOUT_MS: u64 = 60_000;
+/// 单步 git 的前台超时（上游 Config.timeoutMs 默认 300s）。
+const GIT_TIMEOUT_MS: u64 = 300_000;
 
 /// 终止宽限（上游 Config.graceMs 默认 3s）。
 const GIT_GRACE_MS: u64 = 3_000;
@@ -110,7 +110,13 @@ async fn git(repo_cwd: &Path, step: &str, args: &[&str], env_extra: &[(String, S
         run(&spec),
     )
     .await
-    .map_err(|_| format!("git step {step} timed out after 60000ms"))?
+    // 文案对齐上游 WORKTREE_TIMEOUT（`worktree command exceeded …; inspect
+    // the repository before retrying`），括注出超时的 git 步骤
+    .map_err(|_| {
+        format!(
+            "worktree command exceeded {GIT_TIMEOUT_MS}ms; inspect the repository before retrying (git step {step})"
+        )
+    })?
     .map_err(|error| format!("git step {step} failed to start: {error} [cwd={:?}]", repo_cwd.display()))?;
     let stdout = String::from_utf8_lossy(&completed.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&completed.stderr).trim().to_string();

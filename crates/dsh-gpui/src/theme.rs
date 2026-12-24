@@ -251,72 +251,78 @@ pub fn apply(mode: ThemeMode, cx: &mut gpui::App) {
     Theme::change(mode, None, cx);
     set_tokens(if dark { DARK } else { LIGHT });
 
-    let theme = Theme::global_mut(cx);
-    theme.highlight_theme = if dark {
-        HighlightTheme::default_dark()
-    } else {
-        HighlightTheme::default_light()
-    };
+    // kit 1.x 起主题色存两份（`colors` 纯色 + `tokens` 可带渐变的渲染底），Base 层
+    // 另有一份投影（滚动条/拖拽柄/gpui_base 语义色）。必须走 `Theme::update`：
+    // 它在闭包后把改过的 colors 同步进 tokens 并重建 Base 投影；`global_mut`
+    // 直改只动 colors——官方组件读 tokens 的那些位（ghost hover、toggle 选中、
+    // 表格悬停）会停在 kit 默认配色上。
+    Theme::update(cx, |theme| {
+        theme.highlight_theme = if dark {
+            HighlightTheme::default_dark()
+        } else {
+            HighlightTheme::default_light()
+        };
 
-    let tk = t();
-    let c = &mut theme.colors;
-    c.background = tk.bg_base.into();
-    c.foreground = tk.text.into();
-    c.border = tk.border_l2;
-    c.input = tk.surface.into();
-    c.overlay = tk.surface_2.into();
+        let tk = t();
+        let c = &mut theme.colors;
+        c.background = tk.bg_base.into();
+        c.foreground = tk.text.into();
+        c.border = tk.border_l2;
+        c.input = tk.surface.into();
+        c.overlay = tk.surface_2.into();
 
-    c.sidebar = tk.sidebar_bg.into();
-    c.sidebar_foreground = tk.text.into();
-    c.sidebar_border = tk.border_l1;
-    c.sidebar_accent = tk.hover;
-    c.sidebar_accent_foreground = tk.text.into();
+        c.sidebar = tk.sidebar_bg.into();
+        c.sidebar_foreground = tk.text.into();
+        c.sidebar_border = tk.border_l1;
+        c.sidebar_accent = tk.hover;
+        c.sidebar_accent_foreground = tk.text.into();
 
-    c.primary = tk.accent.into();
-    c.primary_foreground = rgb_const(0xffffff).into();
-    c.primary_hover = tk.accent_hover.into();
-    c.primary_active = tk.accent_hover.into();
-    c.secondary = tk.surface_2.into();
-    c.secondary_foreground = tk.text_2.into();
-    c.secondary_hover = tk.elevated.into();
-    c.muted = tk.layer1.into();
-    c.muted_foreground = tk.text_3.into();
+        c.primary = tk.accent.into();
+        c.primary_foreground = rgb_const(0xffffff).into();
+        c.primary_hover = tk.accent_hover.into();
+        c.primary_active = tk.accent_hover.into();
+        c.secondary = tk.surface_2.into();
+        c.secondary_foreground = tk.text_2.into();
+        c.secondary_hover = tk.elevated.into();
+        c.muted = tk.layer1.into();
+        c.muted_foreground = tk.text_3.into();
 
-    c.link = tk.accent.into();
-    c.link_hover = tk.accent_hover.into();
-    c.link_active = tk.accent_hover.into();
-    c.danger = tk.error.into();
-    c.danger_foreground = rgb_const(0xffffff).into();
-    c.success = tk.green.into();
+        c.link = tk.accent.into();
+        c.link_hover = tk.accent_hover.into();
+        c.link_active = tk.accent_hover.into();
+        c.danger = tk.error.into();
+        c.danger_foreground = rgb_const(0xffffff).into();
+        c.success = tk.green.into();
 
-    // inline code 底色：上游 0.1.3-alpha.1 从 neutral-bluish 换
-    // neutral-50（亮 rgb(250,250,250)）/ neutral-800（暗 rgb(41,41,41)）；
-    // gpui-component 以 accent 色承接口内代码高亮（vendor TextView node.rs）
-    c.accent = if dark {
-        rgb_const(0x292929).into()
-    } else {
-        rgb_const(0xFAFAFA).into()
-    };
-    c.accent_foreground = tk.text.into();
-    c.caret = tk.accent.into();
-    c.ring = tk.accent.into();
-    c.selection = if dark {
-        hsla(0.61, 0.98, 0.7, 0.35)
-    } else {
-        hsla(0.61, 0.85, 0.55, 0.25)
-    };
-    c.scrollbar = gpui::transparent_black();
-    c.scrollbar_thumb = tk.scrollbar_thumb.into();
-    c.scrollbar_thumb_hover = tk.scrollbar_thumb_hover.into();
+        // inline code 底色：上游 0.1.3-alpha.1 从 neutral-bluish 换
+        // neutral-50（亮 rgb(250,250,250)）/ neutral-800（暗 rgb(41,41,41)）；
+        // gpui-component 以 accent 色承接口内代码高亮（vendor TextView node.rs）
+        c.accent = if dark {
+            rgb_const(0x292929).into()
+        } else {
+            rgb_const(0xFAFAFA).into()
+        };
+        c.accent_foreground = tk.text.into();
+        c.caret = tk.accent.into();
+        c.ring = tk.accent.into();
+        c.selection = if dark {
+            hsla(0.61, 0.98, 0.7, 0.35)
+        } else {
+            hsla(0.61, 0.85, 0.55, 0.25)
+        };
+        c.scrollbar = gpui::transparent_black();
+        c.scrollbar_thumb = tk.scrollbar_thumb.into();
+        c.scrollbar_thumb_hover = tk.scrollbar_thumb_hover.into();
 
-    c.title_bar = tk.bg_base.into();
-    c.title_bar_border = tk.border_l1;
-    c.tab_bar = tk.bg_base.into();
-    c.tab = tk.bg_base.into();
-    c.tab_active = tk.bg_base.into();
-    c.tab_foreground = tk.text_3.into();
-    c.tab_active_foreground = tk.accent.into();
-    c.window_border = tk.bg_base.into();
+        c.title_bar = tk.bg_base.into();
+        c.title_bar_border = tk.border_l1;
+        c.tab_bar = tk.bg_base.into();
+        c.tab = tk.bg_base.into();
+        c.tab_active = tk.bg_base.into();
+        c.tab_foreground = tk.text_3.into();
+        c.tab_active_foreground = tk.accent.into();
+        c.window_border = tk.bg_base.into();
+    });
 }
 
 // --- Elevation（web gradient-shadow-text.css 的 --dsw-elevation-* 三件套） ---

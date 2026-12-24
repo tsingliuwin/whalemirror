@@ -353,13 +353,13 @@ impl Render for SidebarView {
                         ),
                 )
                 .child(
-                    rail_icon("sb-new", IconName::Plus, "新建会话", move |_, _, cx| {
+                    rail_icon("sb-new", IconName::Plus, "新建会话", cx, move |_, _, cx| {
                         t_new.update(cx, |v, cx| { v.new_session(cx); });
                     }),
                 )
                 .child(div().flex_grow_1())
                 .child(
-                    rail_icon("sb-settings", IconName::Settings, "设置", move |_, _, cx| {
+                    rail_icon("sb-settings", IconName::Settings, "设置", cx, move |_, _, cx| {
                         t_settings.update(cx, |v, cx| { v.settings_open = true; cx.notify(); });
                     }),
                 );
@@ -836,7 +836,7 @@ impl Render for SidebarView {
                                 ),
                         )
                         .child(
-                            icon_btn("sb-collapse", IconName::PanelLeftClose, theme::t().text_2, "收起侧边栏", move |_, _, cx| {
+                            icon_btn("sb-collapse", IconName::PanelLeftClose, theme::t().text_2, "收起侧边栏", cx, move |_, _, cx| {
                                 t_collapse.update(cx, |v, cx| { v.sidebar_collapsed = true; v.refresh_sidebar(cx); });
                             }),
                         ),
@@ -918,7 +918,7 @@ impl Render for SidebarView {
                                     .child("工作区"),
                             )
                             .child(
-                                icon_btn("sb-search", IconName::Search, theme::t().text_2, "搜索会话", move |_, window, cx| {
+                                icon_btn("sb-search", IconName::Search, theme::t().text_2, "搜索会话", cx, move |_, window, cx| {
                                     let input = t_search_toggle.update(cx, |v, cx| {
                                         v.search_open = true;
                                         cx.notify();
@@ -1046,7 +1046,7 @@ impl Render for SidebarView {
                                     .on_children_prepainted(move |children, _, _| {
                                         *anchor_bounds.borrow_mut() = children.first().cloned();
                                     })
-                                    .child(icon_btn("sb-view", IconName::Ellipsis, theme::t().text_2, "视图选项", move |_, _, cx| {
+                                    .child(icon_btn("sb-view", IconName::Ellipsis, theme::t().text_2, "视图选项", cx, move |_, _, cx| {
                                         t_view_menu.update(cx, |v, cx| {
                                             v.sidebar_menu = Some(("view".into(), String::new(), 96.0));
                                             cx.notify();
@@ -1054,7 +1054,7 @@ impl Render for SidebarView {
                                     }))
                             })
                             .child(
-                                icon_btn("sb-add-workspace", IconName::Plus, theme::t().text_2, "添加工作区", move |_, window, cx| {
+                                icon_btn("sb-add-workspace", IconName::Plus, theme::t().text_2, "添加工作区", cx, move |_, window, cx| {
                                     // 异步目录拾取：Task 丢弃即取消，必须 detach。
                                     // 不挂父窗：rfd set_parent 会调 gpui Window 的
                                     // display_handle()，0.2.2 Windows 后端是

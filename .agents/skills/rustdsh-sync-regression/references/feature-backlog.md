@@ -208,4 +208,27 @@ ustproject\miaocr\README.md` 全部原生分隔符（改前两处各带一段 `/
 | 143 | agent-loop 0.4.0 语义 | `agent/request-finish` 取代 request-error（`182a8615aa`，带 `beforeResend`）；收件箱认领状态与步前恢复 `da3ba0f245`；压缩改为「先引用再摘要」+ 可选保留尾部 + 拟合输出上限（`8db22cfbdf`/`c620c6e499`/`a7d7b38af8`；quoteTokens 32768、minSummaryTokens 16384、retainRatio 0.16）；`system/message` 行的 `source.sections[]` 分节状态 `101f26de4e`；按 agent 的独立工具注册表与指引退役通告 `74cf97c265` | `system/message` 分节元数据是落盘形：写侧须逐字段对齐后再写，否则官方端会读出错误的系统提示状态。压缩参数改动会改变触发时机与摘要质量，需配等价单测 | 核心，逐项评估后实施 | **待办（核心）** |
 | 144 | worktree 工具改名与会话流 | `33371b069e`/`a850cda7fd`（`create_worktree` → `enter_worktree` + `exit_worktree`，后者退出后工作树与分支保留）；`d79d4ff08b`（会话级预启动请求、工作树缺失时的等待消息）；`retainOnArchive` 缺省 false | rustdsh 仍是 `create_worktree`。超时 300s 与超时文案本轮已对齐（#128 的超时子项） | — | **待办** |
 | 145 | 存储零散核对结论 | `9ee408908a`（`titleSnapshot` 投影行）、`b754e11f4e`（投影行浅校验 + 紧凑写）、`e5d6e6ce96`（fork 物化：父已存前缀 + 续写，发布前整档校验） | `titleSnapshot` 行 rustdsh 不读不写（只读 `rows.title`），官方端也不要求它存在——无缺口；紧凑写 rustdsh 已具备；fork rustdsh 无此面 | 记录结论，避免重复推导 | **观察（无缺口）** |
-| 146 | vendor 补丁基线漂移（本仓自检） | `116bb73`（11-13 升 gpui-kit 0.9.1）之后 `.vendor/gpui-component-0.9.1/src/text/mod.rs` 与 registry 原始源不一致 | `scripts/vendor-verify.sh` 第 1 步报 `BASELINE DRIFT`，regression-core 第 4 段因此恒为 FAILED（本轮实测；与同步改动无关，运行时用的是 vendor/ 现状）。修法：从 registry 取 0.9.1 原始源重建基线并重导补丁 | — | **待办（本仓维护）** |
+| 146 | vendor 补丁基线漂移（本仓自检） | `116bb73`（11-13 升 gpui-kit 0.9.1）之后 `scripts/vendor-verify.sh` 报 `BASELINE DRIFT` | **实为假警报**：脚本把 registry 根硬编码成 `index.crates.io-…`，本机 cargo 走 rsproxy 镜像，`cmp` 找不到文件即报 drift；基线与 registry 逐字节相同。12-24 已修：四个 vendor 脚本按 crate-版本自动定位 registry（`REGISTRY=` 仍可覆盖），`vendor-verify-test` 去掉写死的 0.9.0 | — | **已修（b1833c5）** |
+
+## 批次四（gpui-kit 1.1.0 组件复用窗口，2026-12-24 起）
+
+> **定向变更（用户 2026-12-24）：成熟控件尽可能用现成的官方组件**——取代 #31 的「1:1 优先于组件复用」默认。做法固定为：
+> 行为（hover/active/禁用/焦点环/a11y 角色/tooltip/键盘）交给官方组件，web 的几何与色值经 `crates/dsh-gpui/src/kit.rs`
+> 钉住（色值走 `ButtonCustomVariant`，几何走实例样式——官方 Button 把实例样式放在最后一层）。只有官方组件的形态
+> **盖不住** web 目标时才保留手搓，并在此表写明原因。
+> **kit 1.x 前提**：主题必须经 `Theme::update` 写入（`global_mut` 直改不同步 `tokens` 与 Base 投影，官方组件会停在 kit
+> 默认配色）——`theme::apply` 已改。**已落**：按钮族 11 个封装（约 80 调用点）、分段控件、完全权限确认勾选框、上下文用量环。
+
+| # | 缺口 | 位置（手搓现状） | 目标官方组件 | 要点 / 约束 | 状态 |
+|---|---|---|---|---|---|
+| 147 | 下拉与右键菜单（6 处自绘浮层 + 2 个下拉） | sidebar.rs 视图/会话/工作区行菜单；main.rs hero 工作区菜单、模型菜单、权限菜单、斜杠命令、@文件；settings.rs 提供方下拉、协议下拉 | `PopupMenu` + `DropdownMenuPopover` / `ContextMenuExt`（右键） | 官方是 Root 层浮层：锚定触发器、自动翻转、点外关闭、键盘导航——可删掉 7 份「bounds 捕获 canvas + `window.on_mouse_event`」关闭惯用法。内容：`PopupMenuItem`（icon/checked/danger/disabled/on_click/link）、`.label()` 节标题、`.separator()`、`.menu_element` 自定义行（右对齐描述、`/alias` 列）。须核对：卡片外观（p4 r20 menu 面 + elevation-prominent）与行高（h32 r6 px10 / 模型菜单 h34 r12）在 `PopupMenu` 上的可调面；侧栏行菜单的「捕获阶段点外关闭、一行内换菜单」与键盘触发的 `click_anchor_y` 兜底；斜杠/@文件是随输入过滤的列表（`menu_element` + 键盘上下选） | **待办（面内大件，最高价值）** |
+| 148 | 模态外壳（10 个手写遮罩） | 重命名×2、删除会话确认、计划审阅、审批、提问卡、完全权限、图片查看、设置面板（+删除确认、获取模型） | `WindowExt::open_dialog` + `Dialog`（`.overlay` / `.overlay_closable` / `.keyboard` / `.width` / `.footer`）；确认类 `open_alert_dialog` | 官方是**窗口级**浮层（盖住标题栏与侧栏；web 同为整视口遮罩），现渲染在 `render_center` 内只盖中栏——迁移后位置语义变化须实机核对。构建闭包是**渲染闭包**：`InputState` 等实体须在打开前建好、以句柄捕获，首帧聚焦用 `Cell<bool>`。闸门类（计划审阅/审批/提问/图片查看）须 `overlay_closable(false)` + `keyboard(false)`，不得 Esc/点外关闭。收益：统一的 Esc、焦点陷阱、a11y 对话框语义（现全无 Esc） | **待办（面内大件）** |
+| 149 | 会话头 tabs | main.rs `render_tabs`（35px 命中区、2px R2 下划线内缩 10px、间距 20） | `TabBar` + `Tab::underline()` | 主题已种 `tab_foreground`=text_3 / `tab_active_foreground`=accent；需核对指示器内缩/高度/圆角、间距、容器 `mt10 pl8` 能否经 `Styled` 钉住（`tab_bar.rs` 2888 行，含滑动指示器动画）。判据：实机截图比对 | **待办（先评估可调面）** |
+| 150 | 统计面板 / 上下文面板浮层 | main.rs 三个统计 pill 面板 + 上下文占用面板（含 2 处 canvas 点外关闭） | `Popover`（`.open(bool)` + `.on_open_change` 受控、`.anchor`、`.overlay_closable`） | chat.rs 转录统计已有 3 处同款用法可直接照搬；保留 `stat_dialog: Option<StatDialogKind>` 互斥槽语义 | **待办（小件）** |
+| 151 | 可拖拽三栏 | layout.rs `drag_handle` + 根 `on_drag_move`（12ms 节流） | `h_resizable` + `resizable_panel().size_range()` + `ResizableState` | 须逐条对 `columns.rs` 契约验证官方行为：CENTER_MIN 400、侧栏 264–420、右栏 ≤ 视口×0.7、右栏先让步、<1024 自动折叠、dock 定宽第四列。与 #140 的列宽持久化（`dsh.layout.widths`）同批 | **待办（中件，契约风险）** |
+| 152 | 文件树 | main.rs `dock_tree` / `dock_level_rows`（懒加载层级、18px 缩进、note 行、过期横幅） | `TreeState` + `Tree::new(&state, render_item)` / `tree(...)` | 懒加载映射到 `set_items`；自定义行经 `render_item: Fn(usize, &TreeEntry, bool, ..) -> ListItem` | **待办（中件）** |
+| 153 | 侧栏壳 | sidebar.rs 折叠栏/展开栏容器 | `Sidebar` / `SidebarGroup` / `SidebarMenu` / `SidebarMenuItem` | 会话行（32px r8、时间↔「…」切换、行菜单捕获阶段关闭）是 web 特有形态——只换壳（折叠/宽度/header/footer），行保留 | **待办（先评估）** |
+| 154 | 右栏文件页签 | main.rs `render_dock`（h28 r12 芯片 + 悬停显隐关闭钮） | `dock`（DockArea / TabPanel） | 官方 dock 为 Zed 式页签，与 web 芯片形态差异大——评估后大概率判保留手搓 | **评估** |
+| 155 | 设置页表单 | settings.rs `settings_row` / `field` / `hint` / `err_hint` / `disclosure` | `Form` + `Field`（label/description/error）、`SettingGroup` / `SettingSection`、`DescriptionList`、`Collapsible` | 行几何 `m::FIELD_*` 与 0.5px 分隔线须保留；`Form::label_width` 可对齐 | **待办（中件）** |
+| 156 | 余下小件 | `fetch_check`、提问卡选项框、8 个徽标、分隔线、空态、路径标签、骨架、链接、文本标签 | `Checkbox`（指示器）、`Badge` / `Tag`、`Separator`、`Empty`、`Breadcrumb`、`Skeleton`、`Link`、`Label` | 注意官方 `Checkbox` 指示器配色**不可由实例样式覆盖**（未选边框取 `muted_foreground`、选中底取 `primary`）——`fetch_check` 的反色选中（text 底）做不出来，须判保留或改主题位；提问卡选项框带序号圆/推荐 pill，属 web 特有 | **待办（小批，逐件判）** |
+| 157 | 判定不迁移 | 像素追逐 StateDot、扫光带、轨迹账表、工具卡/代码卡、聊天 `gpui::list` / `uniform_list`、转录行折叠 | — | web 特有动画与领域卡；轨迹表是吸顶表头 + 拖选时间线的手算行高模型；原生列表无需替换 | **观察（保留）** |

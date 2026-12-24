@@ -12,6 +12,7 @@
 
 mod assets;
 mod chat;
+mod kit;
 pub(crate) mod layout;
 mod settings;
 mod sidebar;
@@ -45,6 +46,9 @@ use dsh_web::WebTool;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_base::input::{Editor, EditorState};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::progress::ProgressCircle;
 use gpui_component::{WindowExt, Icon, IconName, Root, StyledExt, TitleBar};
 use dsh_gpui::{
     ToolBlock, child_path, files_failure_line, order_entries,
@@ -1484,44 +1488,15 @@ enum StatDialogKind {
     Usage,
 }
 
-/// 统计对话框面板（web stat-dialog.module.css：r12 menu 面、描边重绑进
-/// elevation-prominent；标题行 + 0.5px 分隔线 + dt/dd 行，12/18 字号）。
-/// 定位在 pill 行上方水平居中（上游逐 pill 锚定 + viewport clamp 简化）。
-/// 上下文占用环（上游 ContextMeter `.trigger` 的 14px 环，2px 描边）：
-/// 14px 方框内画四段 90° 弧——满圈四段全画，不足按已用比例点亮前几段，
-/// 颜色 `label-tertiary`（上游 `.fill` 的 stroke）。GPUI 没有 svg circle
-/// 的 strokeDasharray，故用边框弧近似：每段是「左上/右上/右下/左下」
-/// 各缺一条边的方块，视觉上与 2px 圆环一致。
-fn ring_meter_svg(percent: u32) -> impl IntoElement {
-    const SIZE: f32 = 14.0;
-    const STROKE: f32 = 2.0;
-    let tk = theme::t();
-    // 四段各覆盖 25%；段内用「已点亮比例」决定边框色的取舍（以 25% 为粒度）
-    let lit = percent.min(100) as f32 / 25.0;
-    let edges = [
-        // (top, right, bottom, left) —— 依次为左上、右上、右下、左下弧
-        (true, false, false, true),
-        (true, true, false, false),
-        (false, true, true, false),
-        (false, false, true, true),
-    ];
-    let mut row = div().flex().gap(px(0.0));
-    for (i, (top, right, bottom, left)) in edges.iter().enumerate() {
-        // 段点亮程度：整段点亮=1；段内部分点亮按比例缩短该段（用小色块补齐底轨）
-        let coverage = (lit - i as f32).clamp(0.0, 1.0);
-        let color = if coverage > 0.5 { tk.text_3.into() } else { tk.border_l3 };
-        row = row.child(
-            div()
-                .size(px(SIZE / 2.0))
-                .rounded_full()
-                .when(*top, |d| d.border_t(px(STROKE)))
-                .when(*right, |d| d.border_r(px(STROKE)))
-                .when(*bottom, |d| d.border_b(px(STROKE)))
-                .when(*left, |d| d.border_l(px(STROKE)))
-                .border_color(color),
-        );
-    }
-    row
+/// 上下文占用环（上游 ContextMeter `.trigger` 的 14px 环、2px 描边，颜色
+/// `label-tertiary`）。官方 `ProgressCircle` 画真实圆弧：描边取尺寸的 15%
+/// （14px 下 ≈2px），轨道为同色 20% 透明，数值连续（此前用四个缺边方块
+/// 近似圆环，只能按 25% 粗量化），变化带过渡动画。
+fn ring_meter(percent: u32) -> ProgressCircle {
+    ProgressCircle::new("context-meter-ring")
+        .value(percent.min(100) as f32)
+        .color(theme::t().text_3)
+        .size(px(14.0))
 }
 
 /// 占用构成面板（上游 ContextMeter `.panel`：264 宽、12 内距、R16、
@@ -1638,6 +1613,9 @@ fn context_meter_panel(
         )
 }
 
+/// 统计对话框面板（web stat-dialog.module.css：r12 menu 面、描边重绑进
+/// elevation-prominent；标题行 + 0.5px 分隔线 + dt/dd 行，12/18 字号）。
+/// 定位在 pill 行上方水平居中（上游逐 pill 锚定 + viewport clamp 简化）。
 fn stat_dialog_panel(kind: StatDialogKind, stats: &crate::chat::SessionStats) -> Div {
     let (title, icon) = match kind {
         StatDialogKind::Gauge => ("会话统计", IconName::LayoutDashboard),
@@ -7371,10 +7349,10 @@ impl Render for AppView {
         if !collapsed {
             root = root.child(drag_handle(DragSide::Sidebar));
         }
-        root = root.child(self.render_center(cw, this.clone(), has_text, &snap));
+        root = root.child(self.render_center(cw, this.clone(), has_text, &snap, cx));
         if dw > 0.0 {
             root = root.child(drag_handle(DragSide::Details));
-            root = root.child(self.render_details(dw, this.clone()));
+            root = root.child(self.render_details(dw, this.clone(), cx));
         }
         if self.dock.open {
             root = root.child(self.render_dock(DOCK_WIDTH, this.clone()));
@@ -7412,11 +7390,11 @@ impl Render for AppView {
                                 div().flex().justify_end().gap_2()
                                     .child({
                                         let t = t_cancel.clone();
-                                        action_btn_lite("ws-rename-cancel", "取消", false, move |_, _, cx| {
+                                        action_btn_lite("ws-rename-cancel", "取消", false, cx, move |_, _, cx| {
                                             t.update(cx, |v, cx| { v.renaming_workspace = None; cx.notify(); });
                                         })
                                     })
-                                    .child(action_btn_lite("ws-rename-save", "保存", true, move |_, window, cx| {
+                                    .child(action_btn_lite("ws-rename-save", "保存", true, cx, move |_, window, cx| {
                                         let title = t_save.read_with(cx, |v, _| v.rename_input.read_with(cx, |s, _| s.value().trim().to_string()));
                                         t_save.update(cx, |v, cx| {
                                             v.rename_workspace(&id, title.clone());
@@ -7460,11 +7438,11 @@ impl Render for AppView {
                                 div().flex().justify_end().gap_2()
                                     .child({
                                         let t = t_cancel.clone();
-                                        action_btn_lite("sess-rename-cancel", "取消", false, move |_, _, cx| {
+                                        action_btn_lite("sess-rename-cancel", "取消", false, cx, move |_, _, cx| {
                                             t.update(cx, |v, cx| { v.renaming_session = None; cx.notify(); });
                                         })
                                     })
-                                    .child(action_btn_lite("sess-rename-save", "保存", true, move |_, window, cx| {
+                                    .child(action_btn_lite("sess-rename-save", "保存", true, cx, move |_, window, cx| {
                                         let title = t_save.read_with(cx, |v, _| v.rename_input.read_with(cx, |s, _| s.value().trim().to_string()));
                                         t_save.update(cx, |v, cx| {
                                             v.rename_session(&id, title.clone(), cx);
@@ -7509,7 +7487,7 @@ impl Render for AppView {
                             )
                             .child(
                                 div().flex().justify_end().gap_2()
-                                    .child(action_btn_lite("sess-del-cancel", "取消", false, move |_, _, cx| {
+                                    .child(action_btn_lite("sess-del-cancel", "取消", false, cx, move |_, _, cx| {
                                         t_cancel.update(cx, |v, cx| { v.confirm_session_delete = None; cx.notify(); });
                                     }))
                                     .child({
@@ -8873,7 +8851,7 @@ impl AppView {
         page
     }
 
-    fn render_center(&self, width: f32, this: Entity<AppView>, has_text: bool, snap: &ChatSnap) -> Div {        let t = this.clone();
+    fn render_center(&self, width: f32, this: Entity<AppView>, has_text: bool, snap: &ChatSnap, cx: &App) -> Div {        let t = this.clone();
         let mut center = div()
             .relative()
             .h_full()
@@ -8885,7 +8863,7 @@ impl AppView {
 
         let show_header = snap.tab != CenterTab::Automation && (!snap.empty || snap.running);
         if show_header {
-            center = center.child(self.render_header(this.clone(), snap));
+            center = center.child(self.render_header(this.clone(), snap, cx));
         }
 
         // 主体：hero（空会话）/ 对话/轨迹（ChatView entity）/ 自动化任务页
@@ -8893,14 +8871,14 @@ impl AppView {
             // 自动化任务页（上游 TaskManagerPage：整中栏替换、无 composer）
             center = center.child(self.render_automation(this.clone(), width));
         } else if snap.empty && !snap.running {
-            center = center.child(self.render_hero(this.clone(), has_text, width, snap));
+            center = center.child(self.render_hero(this.clone(), has_text, width, snap, cx));
         } else {
             // 对话/轨迹主体都是 ChatView entity：对话 = 虚拟列表（折叠派生
             // 缓存、滚轮转发、贴底药丸在其内部），轨迹 = 工具台账。delta
             // 级失效只打 ChatView，侧栏/详情经 AnyView 缓存复用上帧结果。
             center = center
                 .child(div().flex_1().min_h_0().child(self.chat.clone()))
-                .child(self.render_composer_area(t, has_text, width, snap));
+                .child(self.render_composer_area(t, has_text, width, snap, cx));
         }
         // 完全权限风险确认门（上游 RiskConfirmation，居中模态）
         if self.full_access_confirm {
@@ -8951,46 +8929,19 @@ impl AppView {
                             .child("启用完全权限后，智能体将减少确认步骤，并且可以直接执行更多操作，包括敏感操作、文件修改或外部命令。仅建议在你信任当前任务时使用。"),
                     )
                     .child(
-                        div()
-                            .id("full-access-ack")
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| {
+                        // 官方 Checkbox（受控：on_click 回传请求值）：a11y checkbox
+                        // 角色 + 键盘空格切换；文案排印钉 web（13/20 二级字）。
+                        Checkbox::new("full-access-ack")
+                            .checked(ack)
+                            .on_click(move |next, _, cx| {
                                 t_ack.update(cx, |v, cx| {
-                                    v.full_access_ack = !v.full_access_ack;
+                                    v.full_access_ack = *next;
                                     cx.notify();
                                 });
                             })
                             .child(
-                                div()
-                                    .size(px(16.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .map(|d| {
-                                        if ack {
-                                            d.bg(theme::t().accent)
-                                        } else {
-                                            d.border(px(1.0)).border_color(theme::t().border_l3)
-                                        }
-                                    })
-                                    .when(ack, |d| {
-                                        d.child(
-                                            Icon::new(IconName::Check)
-                                                .size(px(12.0))
-                                                .text_color(gpui::white()),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .line_height(px(20.0))
-                                    .text_color(theme::t().text_2)
-                                    .child("我已了解风险，并愿意继续"),
+                                kit::label("我已了解风险，并愿意继续", 13.0, 20.0)
+                                    .text_color(theme::t().text_2),
                             ),
                     )
                     .child(
@@ -9057,7 +9008,7 @@ impl AppView {
     }
 
     /// 会话 header：标题行 + 对话/轨迹 tab（ConversationRoot .header）。
-    fn render_header(&self, this: Entity<AppView>, snap: &ChatSnap) -> Div {
+    fn render_header(&self, this: Entity<AppView>, snap: &ChatSnap, cx: &App) -> Div {
         let title = self
             .sessions
             .iter()
@@ -9123,7 +9074,7 @@ impl AppView {
                             )
                     })
                     .child(
-                        icon_btn("details-toggle", IconName::PanelRight, theme::t().text_2, "详情", move |_, _, cx| {
+                        icon_btn("details-toggle", IconName::PanelRight, theme::t().text_2, "详情", cx, move |_, _, cx| {
                             t_details.update(cx, |v, cx| { v.details_open = !v.details_open; cx.notify(); });
                         }),
                     ),
@@ -9543,7 +9494,7 @@ impl AppView {
         meter::context_occupancy(used, context_window).map(|occupancy| (occupancy, breakdown))
     }
 
-    fn render_composer_area(&self, this: Entity<AppView>, has_text: bool, width: f32, snap: &ChatSnap) -> Div {
+    fn render_composer_area(&self, this: Entity<AppView>, has_text: bool, width: f32, snap: &ChatSnap, cx: &App) -> Div {
         let card_w = layout::composer_card_width(width);
         let locked = snap.empty && self.current_workspace.is_none();
         let this = this.clone();
@@ -9561,7 +9512,7 @@ impl AppView {
             .when(!snap.queued.is_empty(), |d| {
                 d.child(self.queue_dock_render(&this, snap, card_w))
             })
-            .child(self.composer_card(this.clone(), has_text, card_w, snap.running, locked, snap.slash_query.as_deref(), false, &snap.file_mention_matches));
+            .child(self.composer_card(this.clone(), has_text, card_w, snap.running, locked, snap.slash_query.as_deref(), false, &snap.file_mention_matches, cx));
         // web StatsPills（0.1.5-alpha.1）：输入卡下方两个图标 pill——
         // 仪表 pill（轮/步 + 输出速度）开「会话统计」对话框，数据 pill
         // （总 token + 缓存命中）开「Token 用量」对话框；互斥开合（exclusive
@@ -9733,7 +9684,7 @@ impl AppView {
                         cx.notify();
                     });
                 })
-                .child(ring_meter_svg(occupancy.percent))
+                .child(ring_meter(occupancy.percent))
                 .child(stat_reading(reading, theme::t().text_3));
             if meter_open {
                 meter = meter.child(context_meter_panel(&occupancy, &breakdown));
@@ -9797,7 +9748,7 @@ impl AppView {
     }
 
     /// 空会话 hero：标题 + 工作区行 + 居中输入卡（HeroShell）。
-    fn render_hero(&self, this: Entity<AppView>, has_text: bool, center_w: f32, snap: &ChatSnap) -> Div {
+    fn render_hero(&self, this: Entity<AppView>, has_text: bool, center_w: f32, snap: &ChatSnap, cx: &App) -> Div {
         let hero_this = this.clone();
         // web ConversationRoot .heroGlow：资产 1051×468 对设计卡 776，宽随卡缩放，
         // 中心锚在卡面（底边上方 92px），translate(-50%, 50%) 使椭圆中心落在锚上。
@@ -9928,7 +9879,7 @@ impl AppView {
                             .child(agent_preset_label()),
                     )
                     .child({
-                        let c = self.composer_card(this, has_text, layout::composer_card_width(center_w), snap.running, snap.empty && self.current_workspace.is_none(), None, true, &[]);
+                        let c = self.composer_card(this, has_text, layout::composer_card_width(center_w), snap.running, snap.empty && self.current_workspace.is_none(), None, true, &[], cx);
                         c
                     })
                     // 下拉面板挂在栈层级（输入卡之后渲染 → 绘制在其上，
@@ -10633,7 +10584,7 @@ impl AppView {
         panel
     }
 
-    fn composer_card(&self, this: Entity<AppView>, has_text: bool, card_w: f32, running: bool, locked: bool, slash_query: Option<&str>, hero: bool, file_mention_matches: &[String]) -> Stateful<Div> {
+    fn composer_card(&self, this: Entity<AppView>, has_text: bool, card_w: f32, running: bool, locked: bool, slash_query: Option<&str>, hero: bool, file_mention_matches: &[String], cx: &App) -> Stateful<Div> {
         // #5 真并发：异会话运行中 composer 不再让位（消息路由到被查看
         // 会话的 runtime）；运行态按钮跟被查看会话（chat.running 由按属主
         // 路由的事件驱动）。偏差：模型菜单/权限钮改动只落主 agent 配置，
@@ -10858,7 +10809,7 @@ impl AppView {
                 // 加号 = 命令菜单开关（上游 input.commands；locked 态无效）
                 let t_cmd = this.downgrade();
                 // 上游 InputBar `.add`：28px 正圆 + selector 填充（唯一一类圆形小钮）
-                widgets::icon_btn_round("composer-add", IconName::Plus, theme::t().text, theme::t().surface_2, "添加文件或调用指令", move |_, _, cx| {
+                widgets::icon_btn_round("composer-add", IconName::Plus, theme::t().text, theme::t().surface_2, "添加文件或调用指令", cx, move |_, _, cx| {
                     if locked {
                         return;
                     }
@@ -10870,7 +10821,7 @@ impl AppView {
                 })
             })
             .child({
-                svg_icon_btn("composer-attach", "icons/paperclip.svg", theme::t().text, "添加附件", {
+                svg_icon_btn("composer-attach", "icons/paperclip.svg", theme::t().text, "添加附件", cx, {
                     let t_attach = this.downgrade();
                     move |_, _, cx| {
                         Self::pick_attachments(&t_attach, cx);
@@ -11499,7 +11450,7 @@ impl AppView {
         )
     }
 
-    fn render_details(&self, width: f32, this: Entity<AppView>) -> Div {
+    fn render_details(&self, width: f32, this: Entity<AppView>, cx: &App) -> Div {
         let t = this.clone();
         let mut body = div().id("details-body").flex_1().min_h_0().overflow_y_scroll().px_4().py_3();
         match (&self.selected_tool, &self.selected_message) {
@@ -11601,7 +11552,7 @@ impl AppView {
                             .child("详情"),
                     )
                     .child(
-                        icon_btn("details-close", IconName::Close, theme::t().text_2, "关闭详情", move |_, _, cx| {
+                        icon_btn("details-close", IconName::Close, theme::t().text_2, "关闭详情", cx, move |_, _, cx| {
                             t.update(cx, |v, cx| { v.details_open = false; cx.notify(); });
                         }),
                     ),
@@ -11766,33 +11717,34 @@ fn sb_menu_check_row(
 }
 
 /// 行菜单条目（web Menu entry：h32、hover 浅底、危险项红色）。
-/// 简易胶囊按钮（重命名对话框用）。
+/// 简易胶囊按钮（重命名对话框用）——官方 `Button`，几何与色值钉 web 标尺。
 fn action_btn_lite(
     id: &'static str,
     label: &'static str,
     primary: bool,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
+) -> Button {
+    let tk = theme::t();
+    Button::new(id)
+        .custom(if primary {
+            kit::filled(cx, gpui::white(), tk.accent_hover)
+        } else {
+            // web Button .outline（alpha.4）：0.5px，色阶 l2→l3
+            kit::outlined(cx, tk.text, tk.border_l3)
+        })
         .h(px(32.0))
         .px(px(14.0))
-        .flex()
-        .items_center()
         .rounded(px(16.0))
-        .map(|d| {
-            if primary {
-                d.bg(theme::t().accent).text_color(gpui::white()).hover(|s| s.bg(theme::t().accent_hover))
-            } else {
-                // web Button .outline（alpha.4）：0.5px，色阶 l2→l3
-                d.border(px(0.5)).border_color(theme::t().border_l3).text_color(theme::t().text).hover(|s| s.bg(theme::t().hover))
-            }
-        })
-        .text_size(px(theme::FONT_ROW))
-        .line_height(px(22.0))
         .cursor_pointer()
+        .bg(if primary {
+            Hsla::from(tk.accent)
+        } else {
+            gpui::transparent_black()
+        })
+        .when(!primary, |b| b.border(px(0.5)).border_color(tk.border_l3))
         .on_click(on_click)
-        .child(label)
+        .child(kit::label(label, theme::FONT_ROW, 22.0))
 }
 
 /// 行菜单条目（web Menu .item：h34、r10、hover 浅底、危险项红色）。

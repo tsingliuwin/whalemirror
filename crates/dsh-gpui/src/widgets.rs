@@ -5,7 +5,8 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_component::{tooltip::Tooltip, Icon, IconName, StyledExt};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{tooltip::Tooltip, Icon, IconName, Sizable as _, Size, StyledExt};
 use gpui_base::text::{TextView, TextViewStyle};
 
 use crate::theme;
@@ -275,27 +276,26 @@ pub(crate) fn tip_keys(
 /// 28px 方形图标按钮（web `.iconButton` / FrontendControls `.tool`：28×28、
 /// 圆角 `--dsw-radius-sm` = **R8**）。曾用 `rounded_full()` 画成圆形——上游
 /// 只有「添加附件 / 队列行动作 / 发送」这三类 999px 胶囊钮，其余图标钮都是 R8。
+/// 官方 `Button`（custom 变体）承载 hover/active/焦点环/a11y 角色/tooltip；
+/// 几何与色值经实例样式钉在 web 标尺（见 `kit.rs`）。
 pub(crate) fn icon_btn(
     id: &'static str,
     icon: IconName,
     color: impl Into<Hsla>,
     tooltip: &'static str,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
+) -> Button {
+    Button::new(id)
+        .custom(crate::kit::quiet(cx, color))
+        .icon(icon)
+        .with_size(Size::Medium)
         .size(px(28.0))
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
         .rounded(px(dsh_gpui::ui_metrics::RADIUS_SM_PX))
-        .text_color(color)
         .cursor_pointer()
-        .hover(|s| s.bg(theme::t().hover))
-        .tooltip(tip(tooltip))
+        .tooltip(tooltip)
         .on_click(on_click)
-        .child(Icon::new(icon).size(px(16.0)))
 }
 
 /// 28px 胶囊图标按钮（上游 InputBar `.add`：999px 正圆 + `--dsw-specific-selector`
@@ -306,23 +306,20 @@ pub(crate) fn icon_btn_round(
     color: impl Into<Hsla>,
     fill: impl Into<gpui::Rgba>,
     tooltip: &'static str,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
+) -> Button {
+    Button::new(id)
+        .custom(crate::kit::quiet(cx, color))
+        .icon(icon)
+        .with_size(Size::Medium)
         .size(px(dsh_gpui::ui_metrics::ICON_BUTTON_SIZE_PX))
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
         .rounded_full()
         .bg(fill.into())
-        .text_color(color)
         .cursor_pointer()
-        .hover(|s| s.bg(theme::t().hover))
-        .tooltip(tip(tooltip))
+        .tooltip(tooltip)
         .on_click(on_click)
-        .child(Icon::new(icon).size(px(16.0)))
 }
 
 /// icon_btn 的自定义资产版（官方 icons 目录之外的 svg 走自有资产，
@@ -332,43 +329,38 @@ pub(crate) fn svg_icon_btn(
     icon_path: &'static str,
     color: impl Into<Hsla>,
     tooltip: &'static str,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let color = color.into();
-    div()
-        .id(id)
+) -> Button {
+    Button::new(id)
+        .custom(crate::kit::quiet(cx, color))
+        .icon(Icon::default().path(icon_path))
+        .with_size(Size::Medium)
         .size(px(28.0))
         .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
         .rounded(px(dsh_gpui::ui_metrics::RADIUS_SM_PX))
-        .text_color(color)
         .cursor_pointer()
-        .hover(|s| s.bg(theme::t().hover))
-        .tooltip(tip(tooltip))
+        .tooltip(tooltip)
         .on_click(on_click)
-        .child(svg().path(icon_path).size(px(16.0)).text_color(color))
 }
 
-/// 折叠栏 36×36 图标钮（web rail .iconButton）。
+/// 折叠栏 36×36 图标钮（web rail .iconButton）。图标 18px 超出官方 Size 档位
+/// （16/24），走子元素自带尺寸，内距清零。
 pub(crate) fn rail_icon(
     id: &'static str,
     icon: IconName,
     tooltip: &'static str,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
+) -> Button {
+    Button::new(id)
+        .custom(crate::kit::quiet(cx, theme::t().text))
         .size(px(36.0))
-        .flex()
-        .items_center()
-        .justify_center()
+        .flex_none()
+        .p_0()
         .rounded(px(10.0))
-        .text_color(theme::t().text)
         .cursor_pointer()
-        .hover(|s| s.bg(theme::t().hover))
-        .tooltip(tip(tooltip))
+        .tooltip(tooltip)
         .on_click(on_click)
         .child(Icon::new(icon).size(px(18.0)))
 }

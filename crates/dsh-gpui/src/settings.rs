@@ -5,10 +5,12 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Disableable, checkbox::Checkbox};
 use gpui_component::switch::Switch;
 use gpui_component::{Icon, IconName, StyledExt, input::{Input, InputState}};
 
+use crate::kit;
 use crate::{AppView, AppearanceMode, AddingMode, EditModelRow, EnterBehavior, FetchTarget, SettingsTab, TranscriptView, PROVIDER_CATALOG, valid_route_id};
 use crate::theme;
 
@@ -221,7 +223,7 @@ pub(crate) fn render_settings(app: &AppView, this: Entity<AppView>, window: &mut
                                             .gap_2()
                                             .child({
                                                 let t = this.clone();
-                                                action_button("del-cancel", "取消", false, move |_, _, cx| {
+                                                action_button("del-cancel", "取消", false, cx, move |_, _, cx| {
                                                     t.update(cx, |v, cx| {
                                                         v.confirm_delete = None;
                                                         cx.notify();
@@ -352,10 +354,15 @@ fn settings_row(label: &str, desc: &str, control: impl IntoElement, last: bool) 
     row
 }
 
-/// 分段控件（h28 r14 胶囊；选中段 elevated 底 + primary 字）。
+/// 分段控件（h28 r14 胶囊；选中段 elevated 底 + primary 字）——各段是官方
+/// `Button`（焦点环 / a11y pressed 态），选中与悬停配色钉 web 标尺。
+///
+/// 未用官方 `ToggleGroup`：它的 hover/选中底色取主题 accent（本仓 accent 是
+/// 行内代码底色，亮色下近白），hover 还会把字换成一级色，实例样式盖不住。
 fn segmented(
     id: &'static str,
     options: &[(&'static str, bool, bool)], // (label, selected, enabled)
+    cx: &App,
     on_pick: impl Fn(usize, &ClickEvent, &mut Window, &mut App) + 'static + Clone,
 ) -> Div {
     let tk = theme::t();
@@ -369,25 +376,26 @@ fn segmented(
         .bg(tk.layer1);
     for (i, (label, selected, enabled)) in options.iter().enumerate() {
         let on = on_pick.clone();
-        let cell = div()
-            .id(SharedString::from(format!("{id}-{i}")))
-            .h(px(24.0))
-            .px_3()
-            .flex()
-            .items_center()
-            .rounded(px(12.0))
-            .text_size(px(theme::FONT_TAB))
-            .line_height(px(20.0))
-            .text_color(if *selected { tk.text } else { tk.text_3 })
-            .map(|d| if *selected { d.bg(tk.elevated) } else { d })
-            .when(*enabled, |d| {
-                d.cursor_pointer()
-                    .when(!selected, |d| d.hover(|s| s.bg(tk.hover)))
-                    .on_click(move |e, w, cx| on(i, e, w, cx))
-            })
-            .when(!*enabled, |d| d.opacity(0.5))
-            .child(*label);
-        seg = seg.child(cell);
+        seg = seg.child(
+            Button::new(SharedString::from(format!("{id}-{i}")))
+                // 选中段 hover 不变色：变体的 hover/active 底同静息底
+                .custom(if *selected {
+                    kit::filled(cx, tk.text, tk.elevated)
+                } else {
+                    kit::quiet(cx, tk.text_3)
+                })
+                .toggled(*selected)
+                .h(px(24.0))
+                .px(px(12.0))
+                .rounded(px(12.0))
+                .cursor_pointer()
+                .when(*selected, |b| b.bg(tk.elevated))
+                .when(!*enabled, |b| b.disabled(true).opacity(0.5))
+                .when(*enabled, |b| {
+                    b.on_click(move |e, w, cx| on(i, e, w, cx))
+                })
+                .child(kit::label(*label, theme::FONT_TAB, 20.0)),
+        );
     }
     seg
 }
@@ -403,6 +411,7 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &mut App) -> Div {
             ("启用", app.settings.web_search.enabled, true),
             ("停用", !app.settings.web_search.enabled, true),
         ],
+        cx,
         move |i, _, _, cx| {
             let enabled = i == 0;
             t_ws_switch.update(cx, |v, cx| {
@@ -448,6 +457,7 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &mut App) -> Div {
             ("深色", app.settings.appearance == AppearanceMode::Dark, true),
             ("跟随系统", app.settings.appearance == AppearanceMode::System, true),
         ],
+        cx,
         move |i, _, _, cx| {
             let mode = match i {
                 0 => AppearanceMode::Light,
@@ -465,6 +475,7 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &mut App) -> Div {
             ("中文", true, true),
             ("English", false, false),
         ],
+        cx,
         move |_, _, _, _cx| {
             let _ = &t2;
         },
@@ -481,6 +492,7 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &mut App) -> Div {
             ("工作区内修改", default_perm == "workspace-write", true),
             ("完全权限", default_perm == "danger-full-access", true),
         ],
+        cx,
         move |i, _, _, cx| {
             let key = ["read-only", "workspace-write", "danger-full-access"][i];
             t_perm.update(cx, |v, _| v.set_default_permission_preset(key));
@@ -494,6 +506,7 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &mut App) -> Div {
             ("排队发送", app.settings.enter == EnterBehavior::Queue, true),
             ("打断", app.settings.enter == EnterBehavior::Interrupt, true),
         ],
+        cx,
         move |i, _, _, cx| {
             let behavior = if i == 0 { EnterBehavior::Queue } else { EnterBehavior::Interrupt };
             t3.update(cx, |v, cx| v.set_enter_behavior(behavior, cx));
@@ -507,6 +520,7 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &mut App) -> Div {
             ("标准", app.settings.transcript_view == TranscriptView::Normal, true),
             ("紧凑", app.settings.transcript_view == TranscriptView::Compact, true),
         ],
+        cx,
         move |i, _, _, cx| {
             let mode = if i == 0 { TranscriptView::Normal } else { TranscriptView::Compact };
             t_transcript.update(cx, |v, cx| {
@@ -533,6 +547,7 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &mut App) -> Div {
             ("回答结束后", timing_now == dsh_gpui::CollapseTiming::Completion, true),
             ("下次有新消息时", timing_now == dsh_gpui::CollapseTiming::NextInput, true),
         ],
+        cx,
         move |i, _, _, cx| {
             let timing = if i == 0 {
                 dsh_gpui::CollapseTiming::Completion
@@ -713,7 +728,7 @@ fn models_page(app: &AppView, this: &Entity<AppView>, _window: &mut Window, cx: 
                 .flex()
                 .flex_wrap()
                 .gap(px(10.0))
-                .child(add_button("set-add-known", "添加提供方", move |_, _, cx| {
+                .child(add_button("set-add-known", "添加提供方", cx, move |_, _, cx| {
                     t1.update(cx, |v, cx| {
                         let focus = dsh_gpui::provider_cards::focus_after_add(&form_focus(v));
                         v.editing_provider = focus.editing;
@@ -721,7 +736,7 @@ fn models_page(app: &AppView, this: &Entity<AppView>, _window: &mut Window, cx: 
                         cx.notify();
                     });
                 }))
-                .child(add_button("set-add-custom", "添加自定义提供方", move |_, _, cx| {
+                .child(add_button("set-add-custom", "添加自定义提供方", cx, move |_, _, cx| {
                     t2.update(cx, |v, cx| {
                         let focus = dsh_gpui::provider_cards::focus_after_add(&form_focus(v));
                         v.editing_provider = focus.editing;
@@ -1050,6 +1065,7 @@ fn provider_row(
             SharedString::from(format!("prov-edit-{id}")),
             "编辑",
             false,
+            cx,
             move |_, window, cx| {
                 let id = edit_id.clone();
                 t_edit.update(cx, |v, cx| {
@@ -1072,6 +1088,7 @@ fn provider_row(
             SharedString::from(format!("prov-del-{id}")),
             "删除",
             true,
+            cx,
             move |_, _, cx| {
                 let id = del_id.clone();
                 t_del.update(cx, |v, cx| {
@@ -1343,6 +1360,7 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                                                     "edit-models-reset",
                                                     "恢复默认模型",
                                                     false,
+                                                    cx,
                                                     move |_, window, cx| {
                                                         t_reset.update(cx, |v, cx| {
                                                             v.edit_reset_models(window, cx)
@@ -1409,6 +1427,7 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                                                             SharedString::from(format!("edit-row-chev-{i}")),
                                                             if open { "▴" } else { "▾" },
                                                             false,
+                                                            cx,
                                                             move |_, _, cx| {
                                                                 let i = i;
                                                                 t_chev.update(cx, |v, cx| {
@@ -1428,6 +1447,7 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                                                             SharedString::from(format!("edit-row-del-{i}")),
                                                             "删除",
                                                             true,
+                                                            cx,
                                                             move |_, _, cx| {
                                                                 let i = i;
                                                                 t_del.update(cx, |v, cx| {
@@ -1454,6 +1474,7 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                                         "edit-row-add",
                                         "+ 添加模型",
                                         false,
+                                        cx,
                                         move |_, window, cx| {
                                             t_add.update(cx, |v, cx| {
                                                 v.edit_add_model_row(window, cx)
@@ -1534,14 +1555,14 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                 .gap_2()
                 .child({
                     let t = this.clone();
-                    action_button("edit-cancel", "取消", false, move |_, _, cx| {
+                    action_button("edit-cancel", "取消", false, cx, move |_, _, cx| {
                         t.update(cx, |v, cx| {
                             v.editing_provider = None;
                             cx.notify();
                         });
                     })
                 })
-                .child(action_button("edit-save", "保存", true, move |_, _, cx| {
+                .child(action_button("edit-save", "保存", true, cx, move |_, _, cx| {
                     t_save.update(cx, |v, cx| {
                         v.save_edit(cx);
                         cx.notify();
@@ -1551,7 +1572,7 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
 }
 
 /// 「添加提供方」卡（web addCard = 提供方选择 + ProviderEditor hideTitle）。
-fn adopt_card(app: &AppView, this: &Entity<AppView>, _cx: &App) -> Div {
+fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
     let tk = theme::t();
     let t_save = this.clone();
     let t_cancel = this.clone();
@@ -1661,13 +1682,13 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, _cx: &App) -> Div {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(action_button("adopt-cancel", "取消", false, move |_, _, cx| {
+                .child(action_button("adopt-cancel", "取消", false, cx, move |_, _, cx| {
                     t_cancel.update(cx, |v, cx| {
                         v.adding = AddingMode::None;
                         cx.notify();
                     });
                 }))
-                .child(action_button("adopt-save", "保存", true, move |_, window, cx| {
+                .child(action_button("adopt-save", "保存", true, cx, move |_, window, cx| {
                     let (key, base) = t_save.read_with(cx, |v, _| (v.adopt_key.clone(), v.adopt_base.clone()));
                     let outcome = t_save.update(cx, |v, cx| {
                         let r = v.adopt_provider(cx);
@@ -1916,7 +1937,7 @@ fn declare_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
                                 .items_center()
                                 .gap_2()
                                 .child(Input::new(&app.dc_new_model).w(px(240.0)))
-                                .child(link_button("dc-add-model", "添加模型", move |_, window, cx| {
+                                .child(link_button("dc-add-model", "添加模型", cx, move |_, window, cx| {
                                     let entities = t_add_model.read_with(cx, |v, _| v.dc_new_model.clone());
                                     t_add_model.update(cx, |v, cx| {
                                         v.dc_push_model(cx);
@@ -1945,7 +1966,7 @@ fn declare_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
                 .flex()
                 .justify_end()
                 .gap_2()
-                .child(action_button("declare-cancel", "取消", false, move |_, window, cx| {
+                .child(action_button("declare-cancel", "取消", false, cx, move |_, window, cx| {
                     let ents = t_cancel.read_with(cx, |v, _| {
                         (v.dc_route.clone(), v.dc_name.clone(), v.dc_base.clone(), v.dc_key.clone(), v.dc_new_model.clone())
                     });
@@ -1959,7 +1980,7 @@ fn declare_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
                         ent.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
                     }
                 }))
-                .child(action_button("declare-create", "创建提供方", true, move |_, window, cx| {
+                .child(action_button("declare-create", "创建提供方", true, cx, move |_, window, cx| {
                     let outcome = t_create.update(cx, |v, cx| {
                         match v.declare_provider(cx) {
                             Ok(()) => {
@@ -2072,43 +2093,45 @@ fn disclosure(id: &'static str, label: &'static str, open: bool, body: Div, on_t
     col
 }
 
-/// h36 r18 动作按钮（web .primaryButton/.secondaryButton）。
+/// h36 r12 动作按钮（web .primaryButton/.secondaryButton）——官方 `Button`
+/// 承载 hover/active/焦点环/a11y，几何与色值钉 web 标尺（`kit.rs`）。
 /// primary = 品牌填充（暗色主题为浅底深字的反转设计）。
 fn action_button(
     id: impl Into<ElementId>,
     label: &'static str,
     primary: bool,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Button {
+    use dsh_gpui::ui_metrics as m;
     let tk = theme::t();
-    div()
-        .id(id)
-        .h(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_MD_H_PX))
-        .px(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_MD_PAD_X_PX))
-        .flex()
-        .items_center()
-        .justify_center()
+    let variant = if primary {
+        // web button-primary：fill=brand-primary，字=foreground 反色；hover 整体
+        // 0.9 透明度 → 以 0.9 的底/字等价（页面底即 bg_base）
+        kit::filled(cx, tk.bg_base.opacity(0.9), tk.text.opacity(0.9))
+    } else {
+        // web Button .outline（alpha.4）：0.5px，色阶 l2→l3
+        kit::outlined(cx, tk.text, tk.border_l3)
+    };
+    Button::new(id)
+        .custom(variant)
+        .h(px(m::SETTINGS_BUTTON_MD_H_PX))
+        .px(px(m::SETTINGS_BUTTON_MD_PAD_X_PX))
         // web Button 基座 `--dsw-radius-md` = R12（曾写 R18 胶囊）
-        .rounded(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_MD_RADIUS_PX))
-        .map(|d| {
-            if primary {
-                // web button-primary：fill=brand-primary（暗=近白/亮=墨），字=foreground 反色
-                d.bg(tk.text)
-                    .text_color(tk.bg_base)
-                    .hover(|s| s.opacity(0.9))
-            } else {
-                // web Button .outline（alpha.4）：0.5px，色阶 l2→l3
-                d.border(px(0.5))
-                    .border_color(tk.border_l3)
-                    .text_color(tk.text)
-                    .hover(|s| s.bg(tk.hover))
-            }
-        })
-        .text_size(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_MD_FONT_PX))
-        .line_height(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_MD_LEADING_PX))
+        .rounded(px(m::SETTINGS_BUTTON_MD_RADIUS_PX))
         .cursor_pointer()
+        .when(primary, |b| b.bg(tk.text))
+        .when(!primary, |b| {
+            b.bg(gpui::transparent_black())
+                .border(px(0.5))
+                .border_color(tk.border_l3)
+        })
         .on_click(on_click)
-        .child(label)
+        .child(kit::label(
+            label,
+            m::SETTINGS_BUTTON_MD_FONT_PX,
+            m::SETTINGS_BUTTON_MD_LEADING_PX,
+        ))
 }
 
 /// 模型行的容量读数 + 就地编辑（#95 选项③）。
@@ -2123,7 +2146,7 @@ fn model_capacity_row(
     provider: &str,
     model: &str,
     declared: &str,
-    _cx: &App,
+    cx: &App,
 ) -> Div {
     let tk = theme::t();
     let editing = app
@@ -2170,6 +2193,7 @@ fn model_capacity_row(
                 SharedString::from(format!("cap-save-{provider}-{model}")),
                 "保存",
                 false,
+                cx,
                 move |_, _, cx| {
                     t_save.update(cx, |v, cx| {
                         v.commit_model_capacity(cx);
@@ -2181,6 +2205,7 @@ fn model_capacity_row(
                 SharedString::from(format!("cap-cancel-{provider}-{model}")),
                 "取消",
                 false,
+                cx,
                 move |_, _, cx| {
                     t_cancel.update(cx, |v, cx| {
                         v.model_capacity_edit = None;
@@ -2238,86 +2263,79 @@ fn compact_action_button(
     id: impl Into<ElementId>,
     label: &'static str,
     danger: bool,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Button {
+    use dsh_gpui::ui_metrics as m;
     let tk = theme::t();
-    let mut button = div()
-        .id(id)
-        .h(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_SM_H_PX))
-        .px(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_SM_PAD_X_PX))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_SM_RADIUS_PX))
-        .text_size(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_SM_FONT_PX))
-        .line_height(px(dsh_gpui::ui_metrics::SETTINGS_BUTTON_SM_LEADING_PX))
-        .cursor_pointer();
-    button = if danger {
-        button
-            .text_color(tk.error)
-            .hover(|s| s.bg(tk.danger_hover))
+    let variant = if danger {
+        kit::filled(cx, tk.error, tk.danger_hover)
     } else {
-        button
-            .border(px(0.5))
-            .border_color(tk.border_l3)
-            .text_color(tk.text)
-            .hover(|s| s.bg(tk.hover))
+        kit::outlined(cx, tk.text, tk.border_l3)
     };
-    button.on_click(on_click).child(label)
+    Button::new(id)
+        .custom(variant)
+        .h(px(m::SETTINGS_BUTTON_SM_H_PX))
+        .px(px(m::SETTINGS_BUTTON_SM_PAD_X_PX))
+        .rounded(px(m::SETTINGS_BUTTON_SM_RADIUS_PX))
+        .cursor_pointer()
+        .bg(gpui::transparent_black())
+        .when(!danger, |b| b.border(px(0.5)).border_color(tk.border_l3))
+        .on_click(on_click)
+        .child(kit::label(
+            label,
+            m::SETTINGS_BUTTON_SM_FONT_PX,
+            m::SETTINGS_BUTTON_SM_LEADING_PX,
+        ))
 }
 
-/// h28 linkButton（web .linkButton：透明、12/18 tertiary、hover 白8%）。
+/// h28 linkButton（web .linkButton：透明、12/18 tertiary、hover 白8% + 二级字）。
 fn link_button(
     id: impl Into<ElementId>,
     label: &'static str,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     let tk = theme::t();
-    div()
-        .id(id)
+    Button::new(id)
+        .custom(kit::quiet_hover_fg(cx, tk.text_3, tk.text_2))
         .h(px(28.0))
         .px(px(10.0))
-        .flex()
-        .items_center()
         .rounded(px(14.0))
-        .text_size(px(theme::FONT_CAPTION))
-        .line_height(px(theme::FONT_CAPTION_LEADING))
-        .text_color(tk.text_3)
         .cursor_pointer()
-        .hover(|s| s.bg(tk.hover).text_color(tk.text_2))
         .on_click(on_click)
-        .child(label)
+        .child(kit::label(label, theme::FONT_CAPTION, theme::FONT_CAPTION_LEADING))
 }
 
-/// 添加区虚线按钮（web .addButton：等宽、h44、r12、l3 虚线、+ 图标）。
+/// 添加区虚线按钮（web .addButton：等宽、h44、r16、l3 虚线、+ 图标）。
 fn add_button(
     id: &'static str,
     label: &'static str,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     let tk = theme::t();
-    div()
-        .id(id)
+    Button::new(id)
+        .custom(kit::quiet(cx, tk.text))
         .flex_1()
         .min_w(px(180.0))
         .h(px(44.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_1p5()
         // web .addCard（alpha.4）：r12→16（虚线描边保持 1px l3）
         .rounded(px(16.0))
         .border_1()
         .border_dashed()
         .border_color(tk.border_l3)
-        .text_size(px(theme::FONT_ROW))
-        .line_height(px(22.0))
-        .text_color(tk.text)
         .cursor_pointer()
-        .hover(|s| s.bg(tk.hover))
         .on_click(on_click)
-        .child(Icon::new(IconName::Plus).size(px(14.0)).text_color(tk.text_2))
-        .child(label)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .child(Icon::new(IconName::Plus).size(px(14.0)).text_color(tk.text_2))
+                .child(kit::label(label, theme::FONT_ROW, 22.0)),
+        )
 }
 
 
@@ -2362,8 +2380,9 @@ fn fetch_error_line(message: &str) -> Div {
 /// 不可探测（API 地址为空）时禁用——web 以 title 提示 fetchNeedsBaseUrl，
 /// 此处无 tooltip 通道，禁用态同款置灰。几何照抄上游 ModelsSection
 /// `.linkButton`：高 28、pad 0 10px、`--dsw-radius-sm`（R8）、12px 字、
-/// hover 变 label-secondary + hover 底。
-fn fetch_link(app: &AppView, this: &Entity<AppView>, target: &FetchTarget, cx: &App) -> Stateful<Div> {
+/// hover 变 label-secondary + hover 底。官方 `Button` 的 disabled 态承载
+/// 禁用语义（不可点、a11y disabled）；禁用外观由实例样式的三级字钉住。
+fn fetch_link(app: &AppView, this: &Entity<AppView>, target: &FetchTarget, cx: &App) -> Button {
     use dsh_gpui::ui_metrics as fm;
     let tk = theme::t();
     let busy = app.fetch_pending.as_ref() == Some(target);
@@ -2372,30 +2391,28 @@ fn fetch_link(app: &AppView, this: &Entity<AppView>, target: &FetchTarget, cx: &
         FetchTarget::Declare => "declare".to_string(),
         FetchTarget::Edit(id) => format!("edit-{id}"),
     };
-    let base = div()
-        .id(SharedString::from(format!("fetch-models-{key}")))
+    let button = Button::new(SharedString::from(format!("fetch-models-{key}")))
+        .custom(kit::quiet_hover_fg(cx, tk.text_3, tk.text_2))
         .h(px(fm::LINK_BUTTON_H_PX))
         .px(px(fm::LINK_BUTTON_PAD_X_PX))
-        .flex()
-        .items_center()
         .rounded(px(fm::LINK_BUTTON_RADIUS_PX))
-        .text_size(px(fm::LINK_BUTTON_FONT_PX))
-        .line_height(px(fm::LINK_BUTTON_LEADING_PX))
-        .child(if busy { "正在询问提供方…" } else { "获取可用模型" });
+        .cursor_pointer()
+        .child(kit::label(
+            if busy { "正在询问提供方…" } else { "获取可用模型" },
+            fm::LINK_BUTTON_FONT_PX,
+            fm::LINK_BUTTON_LEADING_PX,
+        ));
     if busy || !askable {
-        base.text_color(tk.text_3)
+        button.disabled(true).cursor_default()
     } else {
         let t = this.clone();
         let target = target.clone();
-        base.text_color(tk.text_3)
-            .cursor_pointer()
-            .hover(|s| s.bg(tk.hover).text_color(tk.text_2))
-            .on_click(move |_, window, cx| {
-                t.update(cx, |v, cx| v.fetch_models(target.clone(), cx));
-                // web fetchModels 前 setCandidateQuery('')：搜索词清空。
-                let query = t.read_with(cx, |v, _| v.fetch_query.clone());
-                query.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
-            })
+        button.on_click(move |_, window, cx| {
+            t.update(cx, |v, cx| v.fetch_models(target.clone(), cx));
+            // web fetchModels 前 setCandidateQuery('')：搜索词清空。
+            let query = t.read_with(cx, |v, _| v.fetch_query.clone());
+            query.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
+        })
     }
 }
 
@@ -2559,7 +2576,7 @@ fn fetch_modal(app: &AppView, this: &Entity<AppView>, _target: &FetchTarget, cx:
                         .gap_2()
                         .child({
                             let t = this.clone();
-                            action_button("fetch-cancel", "取消", false, move |_, window, cx| {
+                            action_button("fetch-cancel", "取消", false, cx, move |_, window, cx| {
                                 let query = t.read_with(cx, |v, _| v.fetch_query.clone());
                                 t.update(cx, |v, cx| v.fetch_close(cx));
                                 query.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
@@ -2567,7 +2584,7 @@ fn fetch_modal(app: &AppView, this: &Entity<AppView>, _target: &FetchTarget, cx:
                         })
                         .child({
                             let t = this.clone();
-                            action_button("fetch-adopt", "添加所选", false, move |_, window, cx| {
+                            action_button("fetch-adopt", "添加所选", false, cx, move |_, window, cx| {
                                 let query = t.read_with(cx, |v, _| v.fetch_query.clone());
                                 t.update(cx, |v, cx| v.fetch_adopt(window, cx));
                                 query.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));

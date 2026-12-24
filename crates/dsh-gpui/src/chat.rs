@@ -26,7 +26,7 @@ use dsh_session_projection::turn_outline::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_component::button::ButtonVariants;
+use gpui_component::button::{Button, ButtonVariants as _};
 // uniform_list 句柄的 offset() 在该 trait 上（吸顶算式读滚动偏移用）
 use gpui_component::scroll::ScrollbarHandle;
 use gpui_component::input::{Input, InputState};
@@ -3873,6 +3873,7 @@ Role::Notice => {
                 "traj-tb-duration",
                 "时长",
                 self.traj_tl_actual,
+                cx,
                 move |_, _, cx| {
                     t_dur.update(cx, |v, cx| {
                         v.traj_tl_actual = !v.traj_tl_actual;
@@ -3884,6 +3885,7 @@ Role::Notice => {
                 "traj-tb-turns",
                 "轮次",
                 all_turns_collapsed,
+                cx,
                 move |_, _, cx| {
                     t_turns.update(cx, |v, cx| {
                         let cells = v.traj_visible_cells("");
@@ -3907,6 +3909,7 @@ Role::Notice => {
                 "traj-tb-calls",
                 "调用",
                 all_calls_collapsed,
+                cx,
                 move |_, _, cx| {
                     t_calls.update(cx, |v, cx| {
                         let cells = v.traj_visible_cells("");
@@ -4579,36 +4582,28 @@ Role::Notice => {
 
 /// 工具栏按钮（上游 .toggle/.action：20px、12 字、三级色、hover 底；
 /// pressed 态着底——轮次/调用为整表折叠态，时长为时间条模式）。
+/// 官方 `Button` 承载行为；pressed 用实例样式铺底（官方 selected 态配色与 web 无关）。
 fn traj_tool_btn(
     id: &'static str,
     label: &'static str,
     pressed: bool,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
+) -> Button {
+    let tk = theme::t();
+    Button::new(id)
+        .custom(crate::kit::quiet_hover_fg(
+            cx,
+            if pressed { tk.text } else { tk.text_3 },
+            tk.text,
+        ))
         .h(px(20.0))
         .px(px(6.0))
-        .flex()
-        .items_center()
-        .gap(px(4.0))
         .rounded(px(3.0))
         .cursor_pointer()
-        .map(|d| {
-            if pressed {
-                d.bg(theme::t().hover).text_color(theme::t().text)
-            } else {
-                d.text_color(theme::t().text_3)
-            }
-        })
-        .hover(|s| s.bg(theme::t().hover).text_color(theme::t().text))
+        .when(pressed, |b| b.bg(tk.hover))
         .on_click(on_click)
-        .child(
-            div()
-                .text_size(px(12.0))
-                .line_height(px(16.0))
-                .child(label),
-        )
+        .child(crate::kit::label(label, 12.0, 16.0))
 }
 
 /// 折叠摘要行（上游 collapsed-summary：20px、省略号 + 单行省略文本、

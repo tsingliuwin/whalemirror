@@ -1,4 +1,6 @@
-# gpui-pre 0.3.8（gpui 改名线）依赖 unstable cold_path——GPUI 生态基线为 nightly（Zed 上游同）。
-# 锁定具体版本保证构建可重现；升级 gpui-pre 时同步评估此版本。
+# GPUI 生态基线为 stable：kit 1.x 起依赖 Zed 官方正式版 crate `gpui` 0.3.0（跟随最新
+# stable、无 feature 门），旧 gpui-pre 线需要的 unstable cold_path 不再使用。
+# 锁定具体版本保证构建可重现（此前浮动 nightly 1.101 有常量折叠算错的坑）；
+# 升级 gpui 时同步评估此版本（官方 README：无 MSRV 承诺，跟随最新 stable）。
 [toolchain]
-channel = "nightly"
+channel = "1.100.1"

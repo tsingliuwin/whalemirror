@@ -8,17 +8,21 @@
 
 ```
 .vendor/
-  gpui-base-0.9.0/         # 只含被补丁覆盖的文件，内容 == registry 原始源
+  gpui-base-1.1.0/         # 只含被补丁覆盖的文件，内容 == registry 原始源
     src/input/base/state.rs
     src/text/{mod,node,style}.rs
-  gpui-component-0.9.0/
+  gpui-component-1.1.0/
     src/text/mod.rs
-  gpui-base-0.9.0.patch    # 基线 → vendor 的完整补丁（a/ b/ 相对 crate 根）
-  gpui-component-0.9.0.patch
+  gpui-base-1.1.0.patch    # 基线 → vendor 的完整补丁（a/ b/ 相对 crate 根）
+  gpui-component-1.1.0.patch
+  attic/                    # 旧版本的基线与补丁（0.9.0 / 0.9.1），只作考古
 ```
 
 基线只存**被改动的文件**（不是整包），故体积远小于 vendor 树；`scripts/vendor-verify.sh`
 会从本地 cargo registry 取同版本原始源，逐字节确认基线没有被改动过。
+registry 根**自动定位**（`~/.cargo/registry/src/*/` 下含 `<crate>-<版本>` 的那个）——
+cargo 走镜像时解包目录不是 `index.crates.io-…`，硬编码会把「找不到文件」误报成
+BASELINE DRIFT（#146 即此假警报）；必要时仍可用 `REGISTRY=<路径>` 覆盖。
 
 ## 三个脚本
 
@@ -32,9 +36,9 @@
 
 ```bash
 # 1. 让新版本 crate 落到本地 registry
-cargo update -p gpui-base --precise 0.9.1   # 或手改 Cargo.toml 后 cargo fetch
+cargo update -p gpui-base --precise 1.1.0   # 或手改 Cargo.toml 后 cargo fetch
 # 2. 重放补丁（冲突会列出 hunk，人工改完后重跑）
-scripts/vendor-refresh.sh gpui-base 0.9.1
+scripts/vendor-refresh.sh gpui-base 1.1.0
 # 3. 用重放结果替换补丁树
 rm -rf vendor/gpui-base && cp -r <重放出的树> vendor/gpui-base
 # 4. 固化新版本号，刷新补丁并校验
@@ -44,11 +48,30 @@ scripts/vendor-diff.sh && scripts/vendor-verify.sh
 cargo test --workspace
 ```
 
+`vendor-refresh.sh` 走的是 `patch --fuzz=2` 正向重放，适合小版本轮；**跨多个版本
+（上游重写过被补丁的函数）时改走「试放 + 三项核对」**，见下方版本轮记录。
+
 `scripts/vendor-verify.sh` 也可作为升级前的健康检查：只要它 OK，就说明
 vendor 树与基线补丁没有漂移——**这也是目前唯一能发现「有人直接改了 vendor 却
 没更新补丁」的手段**。
 
-## 补丁清单（0.9.0）
+## 版本轮记录
+
+**0.9.1 → 1.1.0（2026-12-24，跨 0.10/0.11/0.12/0.13/1.0/1.1 六个版本）**：旧补丁
+25+1 hunk，`patch --fuzz=3 --forward` 直接叠到 1.1.0 原始源上 24 个自动落位，1 个
+失败（`node.rs::render_table_rows` 被上游重写：去掉 `is_last_col`、单元格新增
+`justify_center`）——手工融合：装饰仍走 `decorate_table_cell` / `decorate_table_row`，
+保留上游新的「单元格内容垂直居中（浏览器 `td` 语义）」，slack 不再画竖线。
+
+fuzz 落位必做三项核对（fuzz 3 会把上下文行贴到别的分支上——本轮就把一行
+`[dsh]` 注释错插进了新函数体、留下引用已删除标识符的半成品）：
+
+1. **标记所在函数序列**：对旧 vendor 文件与新文件各提取每个 `[dsh]` 标记所在
+   的最近 `fn` 名，两个序列必须完全一致；
+2. **新增行全在**：旧补丁的每条 `+` 行（长度 > 8）都必须能在新文件里找到；
+3. **上游已删标识符清零**：对新函数体 grep 上游这轮删掉的名字（本轮 `is_last_col`）。
+
+## 补丁清单（1.1.0 基线）
 
 文件与动机见各处的 `[dsh]` 注释；按性质分两类：
 

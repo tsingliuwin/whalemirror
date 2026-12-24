@@ -13,8 +13,22 @@ cd "$(dirname "$0")/.."
 
 CRATE="${1:?usage: vendor-refresh.sh <crate> <new-version>}"
 NEW_VER="${2:?usage: vendor-refresh.sh <crate> <new-version>}"
-REGISTRY="${REGISTRY:-$HOME/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f}"
-CRATE_FILE="$HOME/.cargo/registry/cache/index.crates.io-1949cf8c6b5b557f/$CRATE-$NEW_VER.crate"
+# registry src 根自动定位（cargo 走镜像时解包目录不是 index.crates.io-…）；
+# 与 vendor-verify.sh 同一函数，REGISTRY=<路径> 可覆盖。
+registry_for() { # registry_for <crate>-<version>
+  if [ -n "${REGISTRY:-}" ]; then echo "$REGISTRY"; return 0; fi
+  local d
+  for d in "$HOME"/.cargo/registry/src/*/; do
+    if [ -d "${d}$1" ]; then echo "${d%/}"; return 0; fi
+  done
+  return 1
+}
+REGISTRY=$(registry_for "$CRATE-$NEW_VER" || true)
+# .crate 缓存同样可能在任一 registry 的 cache 下
+CRATE_FILE=""
+for f in "$HOME"/.cargo/registry/cache/*/"$CRATE-$NEW_VER.crate"; do
+  [ -f "$f" ] && CRATE_FILE="$f"
+done
 
 # 选最新一版已有补丁作重放源（绝对路径：patch -d 先切工作目录，相对 -i 会失效）
 PATCH_SRC=$(ls -1 .vendor/"$CRATE"-*.patch 2>/dev/null | sort -V | tail -1)

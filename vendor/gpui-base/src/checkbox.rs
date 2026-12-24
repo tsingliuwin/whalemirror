@@ -384,19 +384,23 @@ impl RenderOnce for Checkbox {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
-            .when(!disabled, |this| {
+            // Keep the current focus in the dispatch tree when activation
+            // disables this control, so Tab can still leave in either direction.
+            .when(!disabled || focus_handle.is_focused(window), |this| {
                 this.track_focus(
                     &focus_handle
                         .tab_index(self.tab_index)
-                        .tab_stop(self.tab_stop),
+                        .tab_stop(self.tab_stop && !disabled),
                 )
             })
             .when_some(
                 (!disabled).then_some(on_change).flatten(),
                 |this, on_change| {
-                    this.on_click(move |event, window, cx| {
-                        on_change(next_state, event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_change(next_state, event, window, cx);
+                        },
+                    )
                 },
             )
             .children(self.children)
@@ -671,6 +675,7 @@ mod tests {
                             info(
                                 Checkbox::new("unchecked")
                                     .accessibility_label("Remember me")
+                                    .accessibility_id("login.remember")
                                     .on_change(|_, _, _, _| {}),
                             ),
                             info(
@@ -703,6 +708,8 @@ mod tests {
 
         assert_eq!(unchecked.role(), Role::CheckBox);
         assert_eq!(unchecked.label(), Some("Remember me"));
+        assert_eq!(unchecked.author_id(), Some("login.remember"));
+        assert_eq!(checked.author_id(), None);
         assert_eq!(unchecked.toggled(), Some(Toggled::False));
         assert_eq!(checked.toggled(), Some(Toggled::True));
         assert_eq!(mixed.toggled(), Some(Toggled::Mixed));

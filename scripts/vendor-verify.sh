@@ -12,7 +12,19 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-REGISTRY="${REGISTRY:-$HOME/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f}"
+# registry src 根自动定位：cargo 可能把 crates.io 替换成镜像（rsproxy/ustc…），
+# 解包目录随之变化；硬编码 index.crates.io-… 会在镜像机上把「找不到文件」
+# 误报成 BASELINE DRIFT（#146 即此假警报）。按 crate-版本目录逐个 registry 找。
+# 仍可用 REGISTRY=<路径> 覆盖。
+registry_for() { # registry_for <crate>-<version>
+  if [ -n "${REGISTRY:-}" ]; then echo "$REGISTRY"; return 0; fi
+  local d
+  for d in "$HOME"/.cargo/registry/src/*/; do
+    if [ -d "${d}$1" ]; then echo "${d%/}"; return 0; fi
+  done
+  echo "registry source for $1 not found under ~/.cargo/registry/src/*/ (set REGISTRY=)" >&2
+  return 1
+}
 FAIL=0
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -33,10 +45,15 @@ verify() { # verify <crate>
     FAIL=1
     return
   fi
+  local reg
+  if ! reg=$(registry_for "$crate-$ver"); then
+    FAIL=1
+    return
+  fi
   # 1) 基线 == registry 原始源
   while IFS= read -r f; do
     local rel="${f#$base/}"
-    if ! cmp -s "$f" "$REGISTRY/$crate-$ver/$rel"; then
+    if ! cmp -s "$f" "$reg/$crate-$ver/$rel"; then
       echo "BASELINE DRIFT $crate: $rel differs from registry $ver" >&2
       FAIL=1
     fi

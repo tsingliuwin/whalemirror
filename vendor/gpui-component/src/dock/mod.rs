@@ -28,6 +28,8 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, SharedString, WeakEntity, Window, actions,
 };
 
+use crate::tab::TabVariant;
+
 /// The behavior half of the panel traits, which every panel implements
 /// alongside [`Panel`]. Exported under this name because `Panel` in this
 /// module is the presentation half that extends it.
@@ -48,12 +50,12 @@ pub use gpui_base::dock::PanelView as BasePanelView;
 /// crate and handing it back with a different meaning is worse than dropping
 /// it. A skin reads a dock through [`DockContext`].
 pub use gpui_base::dock::{
-    AnyDrag, DockArea, DockAreaRenderer, DockAreaState, DockContext, DockEvent, DockLayout,
-    DockPlacement, DockSizing, DockState, DragPanel, DropIndicator, DropPlaceholderBounds,
-    DropTarget, EditResult, InsertTarget, NodeId, PaneNode, PaneRef, PaneTree, PanelBuildContext,
-    PanelBuilder, PanelEvent, PanelId, PanelInfo, PanelRegistry, PanelSource, PanelState, RootKind,
-    TabGroup, TabGroupConstraints, TabGroupContext, TabGroupEvent, TabGroupRenderer,
-    register_panel,
+    AnyDrag, CLOSED_BOTTOM_STRIP, DockArea, DockAreaRenderer, DockAreaState, DockContext,
+    DockEvent, DockLayout, DockPlacement, DockSizing, DockState, DragPanel, DropIndicator,
+    DropPlaceholderBounds, DropTarget, EditResult, InsertTarget, NodeId, PaneNode, PaneRef,
+    PaneTree, PanelBuildContext, PanelBuilder, PanelEvent, PanelId, PanelInfo, PanelRegistry,
+    PanelSource, PanelState, RootKind, TabGroup, TabGroupConstraints, TabGroupContext,
+    TabGroupEvent, TabGroupRenderer, register_panel,
 };
 pub use panel::*;
 pub use tab_panel::DragPanelPreview;
@@ -135,6 +137,9 @@ pub(crate) struct SkinShared {
     panel_style: Cell<PanelStyle>,
     toggle_button_visible: Cell<bool>,
     close_button_visible: Cell<bool>,
+    collapsed_tab_bar_visible: Cell<bool>,
+    split_divider_line_visible: Cell<bool>,
+    tab_variant: Cell<TabVariant>,
     /// The dock whose resize handle is being dragged, if any. Only one can be.
     resizing_dock: Cell<Option<DockPlacement>>,
     /// Whether that dock was open when the drag began, so the release can
@@ -153,6 +158,10 @@ impl SkinShared {
 
     pub(crate) fn is_toggle_button_visible(&self) -> bool {
         self.toggle_button_visible.get()
+    }
+
+    pub(crate) fn tab_variant(&self) -> TabVariant {
+        self.tab_variant.get()
     }
 
     pub(crate) fn resizing_dock(&self) -> &Cell<Option<DockPlacement>> {
@@ -218,6 +227,9 @@ impl DockSkin {
                 panel_style: Cell::new(PanelStyle::default()),
                 toggle_button_visible: Cell::new(true),
                 close_button_visible: Cell::new(false),
+                collapsed_tab_bar_visible: Cell::new(true),
+                split_divider_line_visible: Cell::new(true),
+                tab_variant: Cell::new(TabVariant::default()),
                 resizing_dock: Cell::new(None),
                 resize_started_open: Cell::new(false),
             }),
@@ -253,6 +265,37 @@ impl DockSkin {
     /// own close constraints still decide whether its button appears.
     pub fn set_close_button_visible(&self, visible: bool, cx: &mut App) {
         self.shared.close_button_visible.set(visible);
+        self.shared.notify(cx);
+    }
+
+    /// Whether a closed bottom dock keeps its tab bar as a strip to reopen it
+    /// from. Shown by default; hide it when the application offers its own
+    /// toggle, and a closed bottom dock then takes no space.
+    pub fn is_collapsed_tab_bar_visible(&self) -> bool {
+        self.shared.collapsed_tab_bar_visible.get()
+    }
+
+    pub fn set_collapsed_tab_bar_visible(&self, visible: bool, cx: &mut App) {
+        self.shared.collapsed_tab_bar_visible.set(visible);
+        self.shared.notify(cx);
+    }
+
+    /// Whether the divider between two split slots rests as a one-pixel line.
+    /// Shown by default. Hide it when the panels already sit apart; the
+    /// indicator still appears on hover and while dragging, and the hit area
+    /// is unchanged.
+    pub fn is_split_divider_line_visible(&self) -> bool {
+        self.shared.split_divider_line_visible.get()
+    }
+
+    pub fn set_split_divider_line_visible(&self, visible: bool, cx: &mut App) {
+        self.shared.split_divider_line_visible.set(visible);
+        self.shared.notify(cx);
+    }
+
+    /// Choose how tab bars draw their tabs. [`TabVariant::Tab`] by default.
+    pub fn set_tab_variant(&self, variant: TabVariant, cx: &mut App) {
+        self.shared.tab_variant.set(variant);
         self.shared.notify(cx);
     }
 }

@@ -1,13 +1,18 @@
+use gpui_base::LogicalStyledExt as _;
+
 use crate::{
     ActiveTheme as _, RoleOverride, Sizable as _, StyledExt as _, h_flex,
+    live_region::LiveRegion,
     shimmer::{ShimmerStyle, ShimmerText},
     spinner::Spinner,
 };
 use gpui::{
     AnimationExt as _, AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, StyledText, Window, div, prelude::FluentBuilder as _, px, relative, rems,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, StyledText, Window, div, prelude::FluentBuilder as _, px, relative,
+    rems,
 };
+use itertools::Itertools as _;
 
 /// The visual treatment used by a [`Marker`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,12 +100,33 @@ impl Marker {
     /// Set the accessibility role announced for this marker.
     ///
     /// A marker is presentational by default. Set [`gpui::Role::Status`] on a
-    /// row that reports streaming or loading progress so assistive technology
-    /// announces its updates. Accessibility nodes need a stable identity, so
+    /// row that reports streaming or loading progress to announce updates to
+    /// [`MarkerContent::text`]. Accessibility nodes need a stable identity, so
     /// the role takes effect only together with [`Self::id`].
     pub fn role(mut self, role: impl Into<RoleOverride>) -> Self {
         self.role = role.into();
         self
+    }
+
+    fn status_text(&self) -> Option<SharedString> {
+        if self.id.is_none() || self.role != RoleOverride::Role(Role::Status) {
+            return None;
+        }
+        // Only the marker's own text belongs in the announcement. Controls
+        // supplied as children keep their own accessible names.
+        let text = self
+            .children
+            .iter()
+            .flat_map(|child| match child {
+                MarkerChild::Content(content) => content.children.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|child| match child {
+                MarkerContentChild::Text(text) if !text.is_empty() => Some(text),
+                _ => None,
+            })
+            .join(" ");
+        (!text.is_empty()).then(|| text.into())
     }
 
     /// Set the visual treatment of the marker.
@@ -189,6 +215,7 @@ impl RenderOnce for Marker {
         let tokens = cx.theme().semantic_tokens();
         let variant = self.variant;
         let alignment = self.resolved_alignment();
+        let status = self.status_text();
         let loading = self.loading;
         let loading_style = self.loading_style;
         let shimmer_style = self.shimmer_style;
@@ -211,6 +238,7 @@ impl RenderOnce for Marker {
         });
 
         let row = h_flex()
+            .flex_row_dir(cx)
             .w_full()
             .min_h(rems(1.))
             .gap_2()
@@ -218,9 +246,9 @@ impl RenderOnce for Marker {
             .line_height(relative(1.5))
             .text_color(tokens.colors.muted_foreground)
             .map(|this| match alignment {
-                MarkerAlignment::Start => this.justify_start().text_left(),
+                MarkerAlignment::Start => this.justify_flex_start().text_start(cx),
                 MarkerAlignment::Center => this.justify_center().text_center(),
-                MarkerAlignment::End => this.justify_end().text_right(),
+                MarkerAlignment::End => this.justify_flex_end().text_end(cx),
             })
             .when(variant == MarkerVariant::Border, |this| {
                 this.border_b_1().border_color(tokens.colors.border).pb_2()
@@ -233,7 +261,7 @@ impl RenderOnce for Marker {
                             .flex_1()
                             .min_w_0()
                             .h(px(1.))
-                            .mr_1()
+                            .me(rems(0.25), cx)
                             .bg(tokens.colors.border)
                             .refine_style(&separator_style),
                     )
@@ -252,7 +280,7 @@ impl RenderOnce for Marker {
                             .flex_1()
                             .min_w_0()
                             .h(px(1.))
-                            .ml_1()
+                            .ms(rems(0.25), cx)
                             .bg(tokens.colors.border)
                             .refine_style(&separator_style),
                     )
@@ -262,10 +290,11 @@ impl RenderOnce for Marker {
 
         // `role` lives on the stateful element: accessibility nodes need the
         // stable identity that only an element id provides.
-        match (self.id, role) {
-            (Some(id), RoleOverride::Role(role)) => row.id(id).role(role).into_any_element(),
-            (Some(id), _) => row.id(id).into_any_element(),
-            (None, _) => row.into_any_element(),
+        match (self.id, role, status) {
+            (Some(id), _, Some(text)) => LiveRegion::for_content(id, text, row).into_any_element(),
+            (Some(id), RoleOverride::Role(role), _) => row.id(id).role(role).into_any_element(),
+            (Some(id), _, _) => row.id(id).into_any_element(),
+            (None, _, _) => row.into_any_element(),
         }
     }
 }
@@ -402,9 +431,9 @@ impl RenderOnce for MarkerContent {
             // lines take the rest; elsewhere it may shrink and wrap.
             .when(self.separator, |this| this.flex_none())
             .map(|this| match self.alignment {
-                MarkerAlignment::Start => this.text_left(),
+                MarkerAlignment::Start => this.text_start(cx),
                 MarkerAlignment::Center => this.text_center(),
-                MarkerAlignment::End => this.text_right(),
+                MarkerAlignment::End => this.text_end(cx),
             })
             .refine_style(&self.style)
             .children(children);
@@ -429,6 +458,30 @@ impl RenderOnce for MarkerContent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn status_announces_the_marker_text(cx: &mut gpui::TestAppContext) {
+        use gpui::{Element as _, accesskit};
+
+        cx.update(crate::theme::init);
+        cx.add_empty_window().update(|window, cx| {
+            let mut marker = Marker::new()
+                .id("step")
+                .role(Role::Status)
+                .content(MarkerContent::new().text("Checking").text("files"))
+                .child("Cancel")
+                .render(window, cx)
+                .into_any_element();
+            let region = marker.downcast_mut::<LiveRegion>().expect("live status");
+            assert_eq!(region.id(), Some("step".into()));
+            assert_eq!(region.a11y_role(), Some(Role::Status));
+            let mut node = accesskit::Node::new(Role::Status);
+            region.write_a11y_info(&mut node);
+            assert_eq!(node.live(), Some(accesskit::Live::Polite));
+            assert_eq!(node.label(), Some("Checking files"));
+            assert_eq!(node.value(), Some("Checking files"));
+        });
+    }
 
     #[test]
     fn test_marker_builder() {

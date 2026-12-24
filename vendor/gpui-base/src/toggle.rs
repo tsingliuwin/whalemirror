@@ -186,11 +186,13 @@ impl RenderOnce for Toggle {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
-            .when(!disabled, |this| {
+            // Keep the current focus in the dispatch tree when activation
+            // disables this control, so Tab can still leave in either direction.
+            .when(!disabled || focus_handle.is_focused(window), |this| {
                 this.track_focus(
                     &focus_handle
                         .tab_index(self.tab_index)
-                        .tab_stop(self.tab_stop),
+                        .tab_stop(self.tab_stop && !disabled),
                 )
             })
             .when(disabled, |this| {
@@ -201,9 +203,11 @@ impl RenderOnce for Toggle {
             .when_some(
                 (!disabled).then_some(on_change).flatten(),
                 |this, on_change| {
-                    this.on_click(move |event, window, cx| {
-                        on_change(!pressed, event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_change(!pressed, event, window, cx);
+                        },
+                    )
                 },
             )
             .children(self.children)
@@ -430,6 +434,7 @@ mod tests {
                             Toggle::new("enabled")
                                 .pressed(true)
                                 .accessibility_label("Bold")
+                                .accessibility_id("format.bold")
                                 .on_change(|_, _, _, _| {}),
                         );
                         let disabled = info(
@@ -450,6 +455,7 @@ mod tests {
         let (enabled, disabled) = result.lock().unwrap().take().unwrap();
         assert_eq!(enabled.role(), Role::Button);
         assert_eq!(enabled.label(), Some("Bold"));
+        assert_eq!(enabled.author_id(), Some("format.bold"));
         assert_eq!(enabled.toggled(), Some(Toggled::True));
         assert!(enabled.supports_action(accesskit::Action::Click));
         assert_eq!(disabled.toggled(), Some(Toggled::False));

@@ -1,9 +1,9 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 // [dsh] heading_line_height 闭包用 Pixels。
 use gpui::Pixels;
 
-use gpui::{HighlightStyle, Hsla, Rems, StyleRefinement, rems};
+use gpui::{HighlightStyle, Hsla, Rems, SharedString, StyleRefinement, rems};
 
 use crate::ColorTokens;
 
@@ -18,6 +18,8 @@ pub struct TextViewStyle {
     foreground: Hsla,
     muted_foreground: Hsla,
     link: Hsla,
+    /// The color of the link under the pointer, or [`Self::link`] when `None`.
+    link_hover: Option<Hsla>,
     selection: Hsla,
     code_background: Hsla,
     border: Hsla,
@@ -34,19 +36,23 @@ pub struct TextViewStyle {
     list_style: StyleRefinement,
     /// Explicit blockquote refinements, applied after theme and surface colors.
     blockquote_style: StyleRefinement,
+    /// Refinements of custom block containers, by plugin node name.
+    block_styles: Arc<HashMap<SharedString, StyleRefinement>>,
     /// The table body background, or the theme surface when `None`. Only
     /// [`Self::on_text_color`] sets it, to let a table on an inverted surface
     /// show that surface.
     table_background: Option<Hsla>,
-    /// The background of a hovered table body row, or no hover highlight
-    /// when `None`.
-    table_row_hover: Option<Hsla>,
-    is_dark: bool,
     /// [dsh] 按标题级（1-6）算行高（基于该级 text_size）；None 继承。镜像
     /// web `--dsw-font-markdown-h*` 行高标尺（30/28/26/24px）。
     pub(crate) heading_line_height: Option<
         Arc<dyn Fn(u8, Pixels) -> Pixels + Send + Sync + 'static>,
     >,
+    /// The background of a hovered table body row, or no hover highlight
+    /// when `None`.
+    table_row_hover: Option<Hsla>,
+    is_dark: bool,
+    /// The highlight of strong (`**bold**`) runs, layered over bold weight.
+    strong: HighlightStyle,
 }
 
 impl PartialEq for TextViewStyle {
@@ -55,6 +61,7 @@ impl PartialEq for TextViewStyle {
             && self.foreground == other.foreground
             && self.muted_foreground == other.muted_foreground
             && self.link == other.link
+            && self.link_hover == other.link_hover
             && self.selection == other.selection
             && self.code_background == other.code_background
             && self.border == other.border
@@ -68,9 +75,11 @@ impl PartialEq for TextViewStyle {
             && self.inline_code_style == other.inline_code_style
             && self.list_style == other.list_style
             && self.blockquote_style == other.blockquote_style
+            && self.block_styles == other.block_styles
             && self.table_background == other.table_background
             && self.table_row_hover == other.table_row_hover
             && self.is_dark == other.is_dark
+            && self.strong == other.strong
     }
 }
 
@@ -99,6 +108,7 @@ impl TextViewStyle {
             foreground: colors.foreground,
             muted_foreground: colors.muted_foreground,
             link: colors.primary,
+            link_hover: None,
             selection: colors.selection,
             code_background: colors.accent,
             border: colors.border,
@@ -108,6 +118,7 @@ impl TextViewStyle {
             table: StyleRefinement::default(),
             table_head: StyleRefinement::default(),
             table_cell: StyleRefinement::default(),
+            heading_line_height: None,
             inline_code: HighlightStyle {
                 background_color: Some(colors.accent),
                 ..Default::default()
@@ -115,11 +126,27 @@ impl TextViewStyle {
             inline_code_style: StyleRefinement::default(),
             list_style: StyleRefinement::default(),
             blockquote_style: StyleRefinement::default(),
+            block_styles: Arc::default(),
             table_background: None,
             table_row_hover: None,
             is_dark,
-            heading_line_height: None,
+            strong: HighlightStyle::default(),
         }
+    }
+
+    /// Sets the highlight style for strong (`**bold**`) runs, applied over
+    /// the bold weight, e.g. a brighter color over a muted body.
+    ///
+    /// Inline code, highlight marks, and links are applied after it, so
+    /// `**[link](..)**` keeps the link color.
+    pub fn with_strong(mut self, style: HighlightStyle) -> Self {
+        self.strong = style;
+        self
+    }
+
+    /// The highlight style of strong runs.
+    pub(crate) fn strong_highlight(&self) -> HighlightStyle {
+        self.strong
     }
 
     /// Sets the default body-text color.
@@ -137,6 +164,13 @@ impl TextViewStyle {
     /// Sets the link text color.
     pub fn with_link(mut self, color: Hsla) -> Self {
         self.link = color;
+        self
+    }
+
+    /// Sets the color of the link under the pointer. Unset, a hovered link
+    /// keeps the [link color](Self::with_link) and only the cursor changes.
+    pub fn with_link_hover(mut self, color: Hsla) -> Self {
+        self.link_hover = Some(color);
         self
     }
 
@@ -182,6 +216,12 @@ impl TextViewStyle {
     /// scroll long code inside the block: it gets its own scrollbar, and wheel
     /// input over it no longer scrolls an ancestor list until the code reaches
     /// its edge.
+    ///
+    /// Set `overflow.x` to `Overflow::Scroll` together with `whitespace_nowrap`
+    /// to keep long lines whole and scroll them sideways. Only horizontal
+    /// deltas (a trackpad, or shift and a wheel) scroll the block; a plain
+    /// wheel keeps scrolling the view around it. A block whose code fits does
+    /// not scroll at all.
     pub fn with_code_block(mut self, style: StyleRefinement) -> Self {
         self.code_block = style;
         self
@@ -236,6 +276,25 @@ impl TextViewStyle {
     /// defaults, and explicit refinements also take precedence on inverted surfaces.
     pub fn with_blockquote_style(mut self, style: StyleRefinement) -> Self {
         self.blockquote_style = style;
+        self
+    }
+
+    /// Refines the container of custom blocks named `name`, the
+    /// [`MarkdownNode`](super::MarkdownNode) name a block plugin produces.
+    ///
+    /// Applied after the container's default: a bottom padding of the
+    /// paragraph gap, or none when nothing follows the block. Padding sets
+    /// the space around the block (`pb_0()` removes the gap below it);
+    /// background, border and corner radii style the box around the plugin's
+    /// content. A block that draws nothing takes no gap without any
+    /// refinement. Calling this again for the same name replaces the earlier
+    /// refinement.
+    pub fn with_block_style(
+        mut self,
+        name: impl Into<SharedString>,
+        style: StyleRefinement,
+    ) -> Self {
+        Arc::make_mut(&mut self.block_styles).insert(name.into(), style);
         self
     }
 
@@ -302,9 +361,20 @@ impl TextViewStyle {
         self.muted_foreground
     }
 
+    fn without_link_hover(mut self) -> Self {
+        self.link_hover = None;
+        self
+    }
+
     /// The link text color.
     pub fn link(&self) -> Hsla {
         self.link
+    }
+
+    /// The color of the link under the pointer: the hover color when one is
+    /// set, the link color otherwise.
+    pub fn link_hover(&self) -> Hsla {
+        self.link_hover.unwrap_or(self.link)
     }
 
     /// The background painted behind selected text.
@@ -378,6 +448,12 @@ impl TextViewStyle {
         &self.blockquote_style
     }
 
+    /// The refinement of custom blocks named `name`, if one was set with
+    /// [`Self::with_block_style`].
+    pub fn block_style(&self, name: &str) -> Option<&StyleRefinement> {
+        self.block_styles.get(name)
+    }
+
     /// Whether content-specific assets should use their dark variant.
     pub fn is_dark(&self) -> bool {
         self.is_dark
@@ -419,6 +495,7 @@ impl TextViewStyle {
         let mut style = style
             .with_muted_foreground(color.opacity(0.7))
             .with_link(color)
+            .without_link_hover()
             .with_selection(color.opacity(0.25))
             .with_code_background(code_background)
             .with_border(color.opacity(0.2))
@@ -478,6 +555,22 @@ mod tests {
     use gpui::{Styled as _, px};
 
     use super::*;
+
+    #[test]
+    fn a_hovered_link_keeps_the_link_color_until_given_its_own() {
+        let style = TextViewStyle::default().with_link(gpui::blue());
+        assert_eq!(style.link_hover(), gpui::blue());
+
+        let style = style.with_link_hover(gpui::red());
+        assert_eq!(style.link_hover(), gpui::red());
+        assert!(style != TextViewStyle::default().with_link(gpui::blue()));
+
+        // On an inverted surface links take the surface text color, and a
+        // hovered link stays with it.
+        let colors = ColorTokens::light();
+        let inverted = style.on_text_color(colors.primary_foreground);
+        assert_eq!(inverted.link_hover(), inverted.link());
+    }
 
     #[test]
     fn selection_layout_fingerprint_covers_callback_table_and_theme_fields() {

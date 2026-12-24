@@ -12994,7 +12994,9 @@ fn main() {
                 titlebar: Some(gpui_component::TitleBar::title_bar_options()),
                 ..Default::default()
             },
-            |window, cx| {
+            // gpui 0.3.0：构建闭包须 'static（open_window 异步化），局部状态一律
+            // move 进来；闭包之后本函数即返回，无后续借用。
+            move |window, cx| {
                 window.set_window_title("鲸像 WhaleMirror");
                 let input_feedback = cx.new(|cx: &mut Context<InputState>| {
                     InputState::new(window, cx).placeholder("给模型的修改反馈（可选）")
@@ -13589,7 +13591,9 @@ fn main() {
                 cx.new(|cx| Root::new(app, window, cx))
             },
         )
-        .expect("failed to open window");
+        // gpui 0.3.0：open_window 返回 Task<Result<..>>（Task::expect 已移除），
+        // 失败走日志而非 panic（官方同款写法）。
+        .detach_and_log_err(cx);
     });
 }
 

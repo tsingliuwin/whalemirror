@@ -4,10 +4,12 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
     deferred, div, prelude::FluentBuilder, px, rems,
 };
+use gpui_base::LogicalStyledExt as _;
 use gpui_base::TestSupportExt as _;
 use rust_i18n::t;
 
 use crate::ThemeStyled as _;
+use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::{
     ActiveTheme, Disableable, ElementExt as _, Icon, IconName, IndexPath, Sizable, Size,
     StyleSized, StyledExt,
@@ -17,6 +19,7 @@ use crate::{
     list::List,
     searchable_list::{
         SearchableListChange, SearchableListDelegate, SearchableListItem, SearchableListState,
+        state::menu_popup,
     },
     sizing::DROPDOWN_LIST_PADDING,
     v_flex,
@@ -84,8 +87,10 @@ struct SelectOptions {
     cleanable: bool,
     placeholder: Option<SharedString>,
     accessibility_label: Option<SharedString>,
+    accessibility_id: Option<SharedString>,
     title_prefix: Option<SharedString>,
     search_placeholder: Option<SharedString>,
+    highlight_matches: bool,
     menu_width: Length,
     menu_max_h: Length,
     scroll_bounce: Option<bool>,
@@ -103,6 +108,7 @@ impl Default for SelectOptions {
             cleanable: false,
             placeholder: None,
             accessibility_label: None,
+            accessibility_id: None,
             title_prefix: None,
             menu_width: Length::Auto,
             menu_max_h: rems(20.).into(),
@@ -111,6 +117,7 @@ impl Default for SelectOptions {
             appearance: true,
             focus_ring_enabled: true,
             search_placeholder: None,
+            highlight_matches: false,
         }
     }
 }
@@ -131,6 +138,8 @@ where
     icon: Option<Icon>,
     title_prefix: Option<SharedString>,
     focus_ring_enabled: bool,
+    /// The menu just opened: reveal the committed item on its first frame.
+    reveal_selected: bool,
 }
 
 /// A Select element.
@@ -278,6 +287,7 @@ where
                     empty
                 } else {
                     h_flex()
+                        .flex_row_dir(cx)
                         .justify_center()
                         .py_6()
                         .text_color(cx.theme().muted_foreground.opacity(0.6))
@@ -296,6 +306,7 @@ where
             icon: None,
             title_prefix: None,
             focus_ring_enabled: true,
+            reveal_selected: false,
         }
     }
 
@@ -360,33 +371,7 @@ where
     where
         D: SearchableListDelegate + 'static,
     {
-        let mut selection = self.state.selection.clone();
-        self.state.list.update(cx, |list, cx| {
-            let cursor = list
-                .selected_index()
-                .and_then(|ix| list.delegate().delegate.item(ix))
-                .and_then(|item| items.position(item.value()));
-            // A value the new items no longer have is dropped, as
-            // `set_selected_value` does, rather than kept at an index that
-            // now points at another item.
-            selection.retain_mut(|(ix, item)| {
-                let Some(position) = items.position(item.value()) else {
-                    return false;
-                };
-                let Some(replacement) = items.item(position) else {
-                    return false;
-                };
-                *ix = position;
-                *item = replacement.clone();
-                true
-            });
-            list.delegate_mut().delegate = items;
-            list.set_selected_index(cursor, window, cx);
-            list.delegate_mut()
-                .update_selection_snapshot(selection.clone());
-            cx.notify();
-        });
-        self.state.selection = selection;
+        self.state.replace_items(items, window, cx);
         cx.notify();
     }
 
@@ -460,6 +445,17 @@ where
 
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         let dismissed = self.state.open && !open;
+        if open && !self.state.open {
+            self.reveal_selected = true;
+        }
+        if self.state.open && !open {
+            self.state.menu_side.reset();
+            // Deferred: `set_open` may run inside a list update.
+            let list = self.state.list.downgrade();
+            cx.defer(move |cx| {
+                _ = list.update(cx, |list, _| list.reset_held_items_height());
+            });
+        }
         self.state.open = open;
         self.state.deferred_context = open.then(|| GlobalState::register_deferred_popover(cx));
 
@@ -483,28 +479,19 @@ where
                 .unwrap_or_else(|| t!("Select.placeholder").into()),
         );
 
-        let Some(selected_index) = self.selected_index(cx) else {
+        // The committed value, not the keyboard cursor: the popup can
+        // highlight another row while searching, but the trigger still shows
+        // what is selected.
+        let Some((_, item)) = self.state.selection.first() else {
             return default_title;
         };
 
-        let Some(title) = self
-            .state
-            .list
-            .read(cx)
-            .delegate()
-            .delegate
-            .item(selected_index)
-            .map(|item| {
-                if let Some(el) = item.display_title() {
-                    el
-                } else if let Some(prefix) = self.title_prefix.as_ref() {
-                    format!("{}{}", prefix, item.title()).into_any_element()
-                } else {
-                    item.title().into_any_element()
-                }
-            })
-        else {
-            return default_title;
+        let title = if let Some(el) = item.display_title() {
+            el
+        } else if let Some(prefix) = self.title_prefix.as_ref() {
+            format!("{}{}", prefix, item.title()).into_any_element()
+        } else {
+            item.title().into_any_element()
         };
 
         div()
@@ -539,8 +526,9 @@ where
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searchable = self.searchable;
         let is_focused = self.state.focus_handle.is_focused(window);
-        let show_clean = self.state.cleanable && self.selected_index(cx).is_some();
+        let show_clean = self.state.cleanable && !self.state.selection.is_empty();
         let bounds = self.state.bounds;
+        let menu_side = self.state.menu_side.clone();
         let allow_open = !(self.state.open || self.state.disabled);
         let outline_visible = self.state.open || (is_focused && !self.state.disabled);
 
@@ -549,7 +537,17 @@ where
         self.state.list.update(cx, |list, cx| {
             list.set_searchable(searchable, cx);
             list.delegate_mut().size = self.state.size;
+            list.delegate_mut().highlight_matches = self.state.highlight_matches;
         });
+
+        if self.reveal_selected && self.state.open {
+            self.reveal_selected = false;
+            // A picker opens on its current value: put the committed item in
+            // view before the popup lays its list out.
+            self.state.list.update(cx, |list, cx| {
+                list.scroll_to_selected_item(window, cx);
+            });
+        }
 
         div().size_full().relative().child(
             div()
@@ -590,6 +588,7 @@ where
                         })
                         .child(
                             h_flex()
+                                .flex_row_dir(cx)
                                 .id("inner")
                                 .w_full()
                                 .min_w_0()
@@ -634,9 +633,11 @@ where
                 )
                 .when(self.state.open, |this| {
                     this.child(
-                        deferred(crate::popover::dropdown_popup(
+                        deferred(menu_popup(
+                            &menu_side,
                             ("select-popup", cx.entity_id()),
                             bounds,
+                            self.state.list.read(cx).items_height(),
                             v_flex()
                                 .occlude()
                                 .map(|this| match self.state.menu_width {
@@ -653,7 +654,8 @@ where
                                             },
                                         )
                                         .with_size(self.state.size)
-                                        .max_h(self.state.menu_max_h)
+                                        .max_h(menu_side.items_max_h(self.state.menu_max_h))
+                                        .hold_items_height(menu_side.is_above())
                                         .when_some(self.state.scroll_bounce, |list, on| {
                                             list.scroll_bounce(on)
                                         })
@@ -664,7 +666,8 @@ where
                                 })),
                             cx,
                         ))
-                        .with_priority(gpui_base::POPUP_PRIORITY),
+                        .with_priority(gpui_base::layer_priority(gpui_base::POPUP_PRIORITY))
+                        .extend_beyond_window(cx),
                     )
                 }),
         )
@@ -718,6 +721,12 @@ where
         self
     }
 
+    /// Sets the author-provided identifier exposed to accessibility clients (AXIdentifier on macOS, AutomationId on Windows, AT-SPI id on Linux).
+    pub fn accessibility_id(mut self, id: impl Into<SharedString>) -> Self {
+        self.options.accessibility_id = Some(id.into());
+        self
+    }
+
     /// Override the trailing icon, replacing the default chevron.
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.options.icon = Some(icon.into());
@@ -735,6 +744,16 @@ where
     /// Show a clear button when a value is selected.
     pub fn cleanable(mut self, cleanable: bool) -> Self {
         self.options.cleanable = cleanable;
+        self
+    }
+
+    /// Highlight the part of each row that matches the search query, default is `false`.
+    ///
+    /// Rows render with [`SearchableListItem::render_highlighted`]; the default
+    /// highlights the matched text of `title()` in the theme's
+    /// `list_highlight_foreground` color.
+    pub fn highlight_matches(mut self, highlight: bool) -> Self {
+        self.options.highlight_matches = highlight;
         self
     }
 
@@ -847,6 +866,7 @@ where
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let disabled = self.options.disabled;
         let accessibility_label = self.options.accessibility_label.clone();
+        let accessibility_id = self.options.accessibility_id.clone();
         let focus_handle = self.state.read(cx).state.focus_handle.clone();
         let empty = self.empty;
         let opts = self.options;
@@ -857,6 +877,7 @@ where
             this.state.cleanable = opts.cleanable;
             this.state.placeholder = opts.placeholder;
             this.state.search_placeholder = opts.search_placeholder;
+            this.state.highlight_matches = opts.highlight_matches;
             this.state.menu_width = opts.menu_width;
             this.state.menu_max_h = opts.menu_max_h;
             this.state.scroll_bounce = opts.scroll_bounce;
@@ -882,6 +903,7 @@ where
             .when_some(accessibility_label, |this, label| {
                 this.accessibility_label(label)
             })
+            .when_some(accessibility_id, |this, id| this.accessibility_id(id))
             .focus_handle(&focus_handle)
             .content_focus_handle(&content_focus_handle)
             .accessibility_value(accessibility_value)
@@ -909,6 +931,338 @@ mod tests {
         searchable_list::{SearchableListDelegate as _, SearchableVec},
         select::{Select, SelectGroup, SelectState},
     };
+
+    struct MenuSideProbe {
+        state: gpui::Entity<SelectState<SearchableVec<String>>>,
+        top: gpui::Pixels,
+    }
+
+    impl gpui::Render for MenuSideProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div()
+                .pt(self.top)
+                .child(Select::new(&self.state).w(gpui::px(200.)))
+        }
+    }
+
+    #[gpui::test]
+    fn the_menu_side_is_recorded_on_open_and_reset_on_close(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for at_bottom in [false, true] {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let items = (0..30).map(|ix| format!("Item {ix}")).collect::<Vec<_>>();
+                MenuSideProbe {
+                    state: cx.new(|cx| {
+                        SelectState::new(SearchableVec::new(items), None, window, cx)
+                            .searchable(true)
+                    }),
+                    top: gpui::px(if at_bottom { 1000. } else { 0. }),
+                }
+            });
+            let state = view.read_with(cx, |view, _| view.state.clone());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            state.update(cx, |state, cx| state.set_open(true, cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(
+                state.read_with(cx, |state, _| state.state.menu_side.is_above()),
+                at_bottom,
+                "the menu opens above a trigger at the bottom of the window",
+            );
+
+            state.update(cx, |state, cx| state.set_open(false, cx));
+            assert!(
+                !state.read_with(cx, |state, _| state.state.menu_side.is_above()),
+                "closing forgets the side",
+            );
+        }
+    }
+
+    /// A list that fits on neither side of its trigger is shortened to the
+    /// room on the side with more of it, and stays there instead of being
+    /// pushed over the trigger: the window's with the default backend, the
+    /// room beyond it with GPUI Fast (a 500px tall screen with the window
+    /// 100px down it).
+    #[gpui::test]
+    fn a_list_without_room_on_either_side_is_shortened_beside_its_trigger(cx: &mut TestAppContext) {
+        assert_list_is_shortened_beside_its_trigger(true, cx);
+    }
+
+    /// With popups kept in their windows, the room beyond the window is not
+    /// the list's even where the platform could show it there.
+    #[cfg(feature = "gpui-fast")]
+    #[gpui::test]
+    fn a_list_kept_in_its_window_is_shortened_to_the_window(cx: &mut TestAppContext) {
+        assert_list_is_shortened_beside_its_trigger(false, cx);
+    }
+
+    fn assert_list_is_shortened_beside_its_trigger(beyond_window: bool, cx: &mut TestAppContext) {
+        use gpui::{Bounds, WindowBounds, WindowOptions, point, px, size};
+
+        cx.update(crate::init);
+        cx.update(|cx| gpui_base::set_popups_beyond_window(beyond_window, cx));
+        let select_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(600.), px(300.)),
+                    ))),
+                    ..Default::default()
+                },
+                {
+                    let select_slot = select_slot.clone();
+                    move |window, cx| {
+                        let items = (0..40).map(|ix| format!("Item {ix}")).collect::<Vec<_>>();
+                        let state = cx.new(|cx| {
+                            SelectState::new(SearchableVec::new(items), None, window, cx)
+                                .searchable(true)
+                        });
+                        *select_slot.borrow_mut() = Some(state.clone());
+                        cx.new(|_| MenuSideProbe {
+                            state,
+                            top: px(130.),
+                        })
+                    }
+                },
+            )
+        });
+        let window = cx.foreground_executor().block_test(window).unwrap();
+        let select = select_slot.take();
+        let state = select.unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let bottom_limit = if cfg!(feature = "gpui-fast") {
+            #[cfg(feature = "gpui-fast")]
+            cx.update(|window, _| {
+                window.simulate_popup_room(Some(Bounds::new(
+                    point(px(-200.), px(-100.)),
+                    size(px(1200.), px(500.)),
+                )))
+            });
+            px(if beyond_window { 400. - 8. } else { 300. - 8. })
+        } else {
+            px(300. - 8.)
+        };
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+
+        let (trigger, placed) = state.read_with(cx, |state, _| {
+            (state.state.bounds, state.state.menu_side.placed())
+        });
+        let placed = placed.expect("the list is shown");
+        assert!(
+            placed.top() >= trigger.bottom() + px(5.),
+            "below {trigger:?}: {placed:?}"
+        );
+        assert!(placed.bottom() <= bottom_limit + px(1.), "{placed:?}");
+        assert!(
+            placed.bottom() >= bottom_limit - px(1.),
+            "it takes the room: {placed:?}"
+        );
+    }
+
+    /// A picker opens on its current value: the menu shows the selected
+    /// item, not the top of the list.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn opening_the_menu_reveals_the_selected_item(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let items = (0..40).map(|ix| format!("Item {ix}")).collect::<Vec<_>>();
+            MenuSideProbe {
+                state: cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(items),
+                        Some(IndexPath::new(30)),
+                        window,
+                        cx,
+                    )
+                }),
+                top: gpui::px(0.),
+            }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            state.update(cx, |state, cx| state.focus(window, cx));
+        });
+
+        // Down opens the menu the way the keyboard does.
+        cx.simulate_keystrokes("down");
+        for _ in 0..3 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+
+        let visible = cx.update(|window, _| {
+            gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|row| row.role() == Some(gpui::Role::ListItem) && row.visible())
+                .filter_map(|row| row.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            visible.iter().any(|title| title == "Item 30"),
+            "the selected item should be in view when the menu opens, but only {visible:?} is",
+        );
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    type PaintProbe = std::rc::Rc<
+        std::cell::RefCell<Vec<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)>>,
+    >;
+
+    #[cfg(not(feature = "gpui-fast"))]
+    #[derive(Clone)]
+    struct PaintedItem {
+        title: gpui::SharedString,
+        probe: PaintProbe,
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    impl crate::searchable_list::SearchableListItem for PaintedItem {
+        type Value = gpui::SharedString;
+
+        fn title(&self) -> gpui::SharedString {
+            self.title.clone()
+        }
+
+        fn render(&self, _: &mut gpui::Window, _: &mut gpui::App) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            use crate::ElementExt as _;
+
+            let probe = self.probe.clone();
+            gpui::div()
+                .w_full()
+                .h(gpui::px(24.))
+                .bg(gpui::red())
+                .on_prepaint(move |bounds, window, _| {
+                    probe
+                        .borrow_mut()
+                        .push((bounds, window.content_mask().bounds));
+                })
+                .child(self.title.clone())
+        }
+
+        fn value(&self) -> &Self::Value {
+            &self.title
+        }
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    struct PaintedSelect {
+        state: gpui::Entity<SelectState<SearchableVec<PaintedItem>>>,
+        at_bottom: bool,
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    impl gpui::Render for PaintedSelect {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _, prelude::FluentBuilder as _};
+
+            gpui::div()
+                .when(self.at_bottom, |this| this.pt(gpui::px(1000.)))
+                .child(
+                    Select::new(&self.state)
+                        .w(gpui::px(200.))
+                        .menu_max_h(gpui::px(160.)),
+                )
+        }
+    }
+
+    #[cfg(not(feature = "gpui-fast"))]
+    #[gpui::test]
+    fn the_popup_clips_the_virtual_list_overdraw(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        cx.update(crate::init);
+        for (searchable, at_bottom) in [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let probe = Rc::new(RefCell::new(Vec::new()));
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let items = (0..30)
+                    .map(|ix| PaintedItem {
+                        title: format!("Item {ix}").into(),
+                        probe: probe.clone(),
+                    })
+                    .collect::<Vec<_>>();
+                PaintedSelect {
+                    state: cx.new(|cx| {
+                        SelectState::new(SearchableVec::new(items), None, window, cx)
+                            .searchable(searchable)
+                    }),
+                    at_bottom,
+                }
+            });
+            let state = view.read_with(cx, |view, _| view.state.clone());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            state.update(cx, |state, cx| state.set_open(true, cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(151));
+            probe.borrow_mut().clear();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let (painted, scale) = cx.update(|window, _| {
+                let red = gpui::Background::from(gpui::red());
+                let painted = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.background == red)
+                    .map(|quad| quad.bounds)
+                    .collect::<Vec<_>>();
+                (painted, window.scale_factor())
+            });
+            let rows = probe.borrow();
+            let lowest = rows
+                .iter()
+                .reduce(|lowest, row| {
+                    if row.0.origin.y > lowest.0.origin.y {
+                        row
+                    } else {
+                        lowest
+                    }
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "searchable={searchable}, at_bottom={at_bottom}: no item rows prepainted"
+                    )
+                });
+            assert!(
+                lowest.0.top() >= lowest.1.bottom(),
+                "searchable={searchable}, at_bottom={at_bottom}: the lowest row should be overdraw below the popup, bounds={:?}, mask={:?}",
+                lowest.0,
+                lowest.1,
+            );
+            let menu_bottom = gpui::ScaledPixels::from(f32::from(lowest.1.bottom()) * scale);
+            assert!(
+                !painted.is_empty(),
+                "the visible rows painted their backgrounds"
+            );
+            for bounds in painted {
+                assert!(
+                    bounds.bottom() <= menu_bottom,
+                    "searchable={searchable}, at_bottom={at_bottom}: row {bounds:?} paints below menu bottom {menu_bottom:?}",
+                );
+            }
+        }
+    }
 
     #[gpui::test]
     fn an_explicit_accessibility_label_does_not_replace_the_placeholder(cx: &mut TestAppContext) {
@@ -940,6 +1294,95 @@ mod tests {
         });
     }
 
+    #[cfg(feature = "test-support")]
+    #[derive(Clone)]
+    struct StarredItem(gpui::SharedString);
+
+    #[cfg(feature = "test-support")]
+    impl crate::searchable_list::SearchableListItem for StarredItem {
+        type Value = gpui::SharedString;
+
+        fn title(&self) -> gpui::SharedString {
+            self.0.clone()
+        }
+
+        fn render(&self, _: &mut gpui::Window, _: &mut gpui::App) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+
+            crate::h_flex().child("★").child(self.0.clone())
+        }
+
+        fn value(&self) -> &Self::Value {
+            &self.0
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    struct StarredSelect {
+        state: gpui::Entity<SelectState<SearchableVec<StarredItem>>>,
+    }
+
+    #[cfg(feature = "test-support")]
+    impl gpui::Render for StarredSelect {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div().child(Select::new(&self.state).w(gpui::px(200.)))
+        }
+    }
+
+    /// Rows with custom content are still named after their titles, on the
+    /// node that carries the list item role.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_popup_rows_are_named_after_their_titles(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let items = ["Rust", "Go", "C++"]
+                .into_iter()
+                .map(|title| StarredItem(title.into()))
+                .collect::<Vec<_>>();
+            StarredSelect {
+                state: cx.new(|cx| {
+                    SelectState::new(
+                        SearchableVec::new(items),
+                        Some(IndexPath::new(1)),
+                        window,
+                        cx,
+                    )
+                }),
+            }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let mut rows = cx.update(|window, _| {
+            gpui_base::test_support::snapshots(window)
+                .into_iter()
+                .filter(|row| row.role() == Some(gpui::Role::ListItem))
+                .collect::<Vec<_>>()
+        });
+        rows.sort_by_key(|row| row.bounds().top());
+        let rows = rows
+            .iter()
+            .map(|row| (row.label(), row.selected() == Some(true)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (Some("Rust"), false),
+                (Some("Go"), true),
+                (Some("C++"), false)
+            ]
+        );
+    }
+
     #[gpui::test]
     fn test_select_initial_selection_seeds_cursor(cx: &mut TestAppContext) {
         cx.update(crate::init);
@@ -951,7 +1394,7 @@ mod tests {
             assert_eq!(
                 state.read(cx).selected_index(cx),
                 Some(IndexPath::new(1)),
-                "initial cursor should be seeded on ListState so display_title can read it",
+                "initial cursor should be seeded on ListState so keyboard navigation starts from it",
             );
             assert_eq!(state.read(cx).selected_value(), Some(&"Go"));
         });
@@ -1157,6 +1600,59 @@ mod tests {
         }
     }
 
+    struct DisabledOptionProbe {
+        state: gpui::Entity<SelectState<Vec<RemoteChoice>>>,
+    }
+
+    impl gpui::Render for DisabledOptionProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div().child(Select::new(&self.state).w(gpui::px(200.)))
+        }
+    }
+
+    /// A disabled option is disabled for the list too: a click on it is
+    /// ignored and the arrow keys pass over it, so the highlight never lands
+    /// on an option that cannot be chosen.
+    #[gpui::test]
+    fn the_list_passes_over_a_disabled_option(cx: &mut TestAppContext) {
+        use crate::{actions::SelectDown, list::ListDelegate as _};
+
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let choice = |value, unavailable| RemoteChoice {
+                value,
+                title: value,
+                unavailable,
+            };
+            let choices = vec![choice("a", false), choice("b", true), choice("c", false)];
+            DisabledOptionProbe {
+                state: cx.new(|cx| SelectState::new(choices, Some(IndexPath::new(0)), window, cx)),
+            }
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        state.update(cx, |state, cx| state.set_open(true, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let list = state.read_with(cx, |state, _| state.state.list.clone());
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                let disabled: Vec<_> = (0..3)
+                    .map(|row| list.delegate().is_item_disabled(IndexPath::new(row), cx))
+                    .collect();
+                assert_eq!(disabled, [false, true, false]);
+
+                list.on_action_select_next(&SelectDown, window, cx);
+                assert_eq!(list.selected_index(), Some(IndexPath::new(2)));
+            })
+        });
+    }
+
     /// A page holding a select under retained views.
     #[cfg(feature = "gpui-fast")]
     mod retained {
@@ -1214,5 +1710,170 @@ mod tests {
             }
             assert_eq!(renders.get(), rendered, "the page was built again");
         }
+    }
+
+    #[derive(Clone)]
+    struct RecordedChoice(&'static str);
+
+    impl crate::searchable_list::SearchableListItem for RecordedChoice {
+        type Value = &'static str;
+
+        fn title(&self) -> gpui::SharedString {
+            self.0.into()
+        }
+
+        fn display_title(&self) -> Option<gpui::AnyElement> {
+            use gpui::IntoElement as _;
+            use gpui_base::TestTextExt as _;
+
+            Some(gpui::div().test_text(self.0).into_any_element())
+        }
+
+        fn value(&self) -> &Self::Value {
+            &self.0
+        }
+    }
+
+    struct RecordedSelect {
+        state: gpui::Entity<SelectState<SearchableVec<RecordedChoice>>>,
+    }
+
+    impl gpui::Render for RecordedSelect {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+
+            gpui::div()
+                .w(gpui::px(240.))
+                .child(Select::new(&self.state).cleanable(true))
+        }
+    }
+
+    /// The trigger is the control's value, not a preview of the row the
+    /// keyboard is on: searching (or a search with no match) leaves it on
+    /// the committed item, and keeps its clear button.
+    #[gpui::test]
+    fn the_trigger_stays_on_the_committed_value_while_searching(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| RecordedSelect {
+            state: cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(vec![
+                        RecordedChoice("A"),
+                        RecordedChoice("B"),
+                        RecordedChoice("C"),
+                    ]),
+                    Some(IndexPath::new(1)),
+                    window,
+                    cx,
+                )
+                .searchable(true)
+            }),
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let list = state.read_with(cx, |state, _| state.state.list.clone());
+
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                gpui_base::test_support::begin_frame(window);
+                window.draw(cx).clear(cx);
+            });
+            cx.update(|window, _| {
+                let texts = gpui_base::test_support::texts(window)
+                    .into_iter()
+                    .map(|text| text.text().to_string())
+                    .collect::<Vec<_>>();
+                let clear = gpui_base::test_support::snapshots(window)
+                    .into_iter()
+                    .any(|node| node.label() == Some("Clear"));
+                (texts, clear)
+            })
+        };
+
+        let (texts, clear) = draw(cx);
+        assert_eq!(texts, ["B"]);
+        assert!(clear, "a selected value shows its clear button");
+
+        state.update(cx, |state, cx| state.set_open(true, cx));
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| list.set_query("A", window, cx));
+        });
+        let (texts, clear) = draw(cx);
+        assert!(
+            !texts.is_empty() && texts.iter().all(|text| text == "B"),
+            "the trigger keeps the committed value while another row is highlighted: {texts:?}",
+        );
+        assert!(clear);
+
+        cx.update(|window, cx| {
+            list.update(cx, |list, cx| list.set_query("zzz", window, cx));
+        });
+        let (texts, clear) = draw(cx);
+        assert!(
+            !texts.is_empty() && texts.iter().all(|text| text == "B"),
+            "the trigger keeps the committed value when nothing matches: {texts:?}",
+        );
+        assert!(
+            clear,
+            "the clear button stays while a value is selected, even with no matches",
+        );
+    }
+
+    /// The virtual list prepares at most one row of overdraw past the
+    /// viewport. When the viewport ends exactly on a row boundary the row at
+    /// the boundary is already outside, so it is the overdraw, not a crossing
+    /// row that earns another one.
+    #[gpui::test]
+    fn the_virtual_list_prepares_at_most_one_overdraw_row(cx: &mut TestAppContext) {
+        use std::{cell::RefCell, rc::Rc};
+
+        use gpui::{ParentElement as _, Styled as _};
+
+        struct Rows {
+            ranges: Rc<RefCell<Vec<std::ops::Range<usize>>>>,
+        }
+
+        impl gpui::Render for Rows {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let ranges = self.ranges.clone();
+                gpui::div()
+                    .w(gpui::px(100.))
+                    .h(gpui::px(60.))
+                    .child(crate::v_virtual_list(
+                        cx.entity(),
+                        "overdraw-rows",
+                        Rc::new(vec![gpui::size(gpui::px(100.), gpui::px(20.)); 20]),
+                        move |_, visible_range, _, _| {
+                            ranges.borrow_mut().push(visible_range.clone());
+                            visible_range
+                                .map(|_| gpui::div().w_full().h(gpui::px(20.)))
+                                .collect::<Vec<_>>()
+                        },
+                    ))
+            }
+        }
+
+        let ranges = Rc::new(RefCell::new(Vec::new()));
+        let view_ranges = ranges.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Rows {
+            ranges: view_ranges,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let range = ranges.borrow().last().cloned().expect("the list rendered");
+        // A 60px viewport of 20px rows shows three rows; only one more row may
+        // be prepared past its end.
+        assert!(
+            range.len() <= 4,
+            "prepared {range:?} for a viewport of three rows"
+        );
     }
 }

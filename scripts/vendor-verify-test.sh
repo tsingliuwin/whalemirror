@@ -10,9 +10,10 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-REGISTRY="${REGISTRY:-$HOME/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f}"
-if [ ! -d "$REGISTRY/gpui-component-0.9.0" ]; then
-  echo "SKIP: no gpui-component-0.9.0 in local registry"
+# 当前基线版本（与 vendor-verify.sh 同一选法）；registry 根由 vendor-verify.sh 自动定位
+CUR_VER="$(basename "$(ls -d .vendor/gpui-component-* 2>/dev/null | grep -v '\.patch$' | sort -V | tail -1)" | sed 's/^gpui-component-//')"
+if [ -z "$CUR_VER" ] || ! ls -d "$HOME"/.cargo/registry/src/*/gpui-component-"$CUR_VER" >/dev/null 2>&1; then
+  echo "SKIP: no gpui-component-${CUR_VER:-?} in local registry"
   exit 0
 fi
 

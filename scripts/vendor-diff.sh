@@ -11,7 +11,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-REGISTRY="${REGISTRY:-$HOME/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f}"
+# registry src 根自动定位（cargo 走镜像时解包目录不是 index.crates.io-…）；
+# 与 vendor-verify.sh 同一函数，REGISTRY=<路径> 可覆盖。
+registry_for() { # registry_for <crate>-<version>
+  if [ -n "${REGISTRY:-}" ]; then echo "$REGISTRY"; return 0; fi
+  local d
+  for d in "$HOME"/.cargo/registry/src/*/; do
+    if [ -d "${d}$1" ]; then echo "${d%/}"; return 0; fi
+  done
+  echo "registry source for $1 not found under ~/.cargo/registry/src/*/ (set REGISTRY=)" >&2
+  return 1
+}
 BASE_BASELINE=$(basename "$(find .vendor -maxdepth 1 -name 'gpui-base-*' -type d | head -1)")
 COMP_BASELINE=$(basename "$(find .vendor -maxdepth 1 -name 'gpui-component-*' -type d | head -1)")
 BASE_VER="${BASE_BASELINE#gpui-base-}"
@@ -20,9 +30,11 @@ COMP_VER="${COMP_BASELINE#gpui-component-}"
 gen() { # gen <crate> <ver> <file...>
   local crate="$1" ver="$2"; shift 2
   local out=".vendor/$crate-$ver.patch"
+  local reg
+  reg=$(registry_for "$crate-$ver")
   : > "$out"
   for p in "$@"; do
-    diff -u "$REGISTRY/$crate-$ver/$p" "vendor/$crate/$p" \
+    diff -u "$reg/$crate-$ver/$p" "vendor/$crate/$p" \
       --label "a/$p" --label "b/$p" >> "$out" || true
   done
   echo "$out: $(grep -c '^--- ' "$out") file(s), $(grep -c '^@@' "$out") hunk(s)"

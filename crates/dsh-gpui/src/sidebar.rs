@@ -5,9 +5,10 @@
 //! 视图后，这些操作只在侧栏内失效。
 //!
 //! 数据归属：sessions/workspaces/archived/current_id/current_workspace 与
-//! 布局的 collapsed/width 以 AppView 为单一真相，经 `refresh` 推送快照；
-//! 行菜单锚定用的列 bounds 是与 AppView 共享的 `Rc<RefCell>`（root 的
-//! on_children_prepainted 捕获首子元素，这里消费）。动作闭包遵守
+//! 布局的 collapsed/width 以 AppView 为单一真相，经 `refresh` 推送快照。
+//! 行菜单 / 视图菜单是官方 `PopupMenu`（「…」走 `Button.dropdown_menu`，右键走
+//! `context_menu`）：开合、定位、点外收起、键盘导航全归官方，这里只组装菜单
+//! 内容（`session_menu` / `workspace_menu` / `view_menu`）。动作闭包遵守
 //! 「先侧栏本地 update、再宿主 update」的顺序，避免同名实体重入。
 
 use crate::layout::{self, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED};
@@ -15,13 +16,16 @@ use crate::theme;
 use crate::state_dot;
 use crate::widgets::{icon_btn, rail_icon, session_row, tip};
 use std::sync::Arc;
+use crate::kit;
 use crate::{AppView, SessionMeta, WorkspaceInfo};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{Icon, IconName, StyledExt};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_component::{Icon, IconName, Sizable as _, Side, Size, StyledExt};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -43,16 +47,8 @@ pub(crate) struct SidebarView {
     // --- 侧栏自有交互态 ---
     /// 折叠的工作区 id 集合（默认全部展开）
     collapsed_workspaces: HashSet<String>,
-    /// 侧栏弹出的行菜单（会话 … / 工作区 … / 视图选项）
-    sidebar_menu: Option<(String, String, f32)>,
-    /// 视图选项触发按钮的窗口 bounds（菜单锚定）
-    sb_anchor_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    /// 侧栏列的窗口 bounds（与 AppView 共享：root prepaint 捕获首子元素）
-    sb_col_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     /// 搜索药丸的窗口 bounds（点外收起判定用）
     sb_search_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
-    /// 各行窗口 bounds（键 sbrow-{row_index}，每帧重建）：行菜单锚定行底
-    sb_row_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// 搜索会话：展开 + 词条
     search_open: bool,
     search_query: String,
@@ -72,7 +68,6 @@ impl SidebarView {
     pub(crate) fn new(
         app: Entity<AppView>,
         search_input: Entity<InputState>,
-        sb_col_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
         cx: &mut Context<Self>,
     ) -> Self {
         // 搜索键入只打本视图：此前每个字符 notify 整个 AppView（聊天区可
@@ -144,11 +139,7 @@ impl SidebarView {
             layout_collapsed: false,
             layout_width: layout::SIDEBAR_DEFAULT,
             collapsed_workspaces: Default::default(),
-            sidebar_menu: None,
-            sb_anchor_bounds: Rc::new(RefCell::new(None)),
-            sb_col_bounds,
             sb_search_bounds: Rc::new(RefCell::new(None)),
-            sb_row_bounds: Rc::new(RefCell::new(HashMap::new())),
             search_open: false,
             search_query: String::new(),
             search_input,
@@ -371,23 +362,6 @@ impl Render for SidebarView {
             //   hover +/…）+ 展开时的会话行；未分组会话排末尾。
             let mut all_rows: Vec<AnyElement> = Vec::new();
             let mut row_index = 0usize;
-            // 行 bounds 表每帧重建（prepaint 填、点击回调读）：行菜单锚定
-            // 行底，位置不随点击落点漂移、免疫滚动
-            let row_bounds = self.sb_row_bounds.clone();
-            row_bounds.borrow_mut().clear();
-            let shell_bounds = row_bounds.clone();
-            let anchored_row = move |key: String, row: AnyElement| -> AnyElement {
-                let kb = key;
-                let sb_bounds = shell_bounds.clone();
-                div()
-                    .on_children_prepainted(move |children, _, _| {
-                        if let Some(b) = children.first().cloned() {
-                            sb_bounds.borrow_mut().insert(kb.clone(), b);
-                        }
-                    })
-                    .child(row)
-                    .into_any_element()
-            };
             let search_active = !self.search_query.is_empty();
             if search_active {
                 // web searchTree：匹配会话平铺（工作区行常规渲染跳过）。
@@ -401,8 +375,7 @@ impl Render for SidebarView {
                     .filter(|(q, _, _)| q == &self.search_query);
                 // 骨架（上游 search.pending）
                 if self.searching && content.is_none() {
-                    all_rows.push(anchored_row(
-                        format!("sbrow-{row_index}"),
+                    all_rows.push(
                         div()
                             .min_h(px(28.0))
                             .px_2()
@@ -411,8 +384,7 @@ impl Render for SidebarView {
                             .text_size(px(12.0))
                             .line_height(px(17.0))
                             .text_color(theme::t().text_3)
-                            .child("正在搜索会话历史…").into_any_element(),
-                    ));
+                            .child("正在搜索会话历史…").into_any_element());
                     row_index += 1;
                 }
                 let mut listed: HashSet<String> = HashSet::new();
@@ -436,14 +408,14 @@ impl Render for SidebarView {
                     listed.insert(meta.id.as_str().to_string());
                     let t_sw = this.clone();
                     let id = meta.id.clone();
-                    let key = format!("sbrow-{row_index}");
                     let active = meta.id == current_id;
                     let ws_label = meta
                         .cwd
                         .clone()
                         .and_then(|cwd| self.workspaces.iter().find(|w| w.id == cwd).map(|w| w.title.clone()));
-                    all_rows.push(anchored_row(
-                        key,
+                    let (menu_app, menu_id, menu_title) =
+                        (this.clone(), meta.id.as_str().to_string(), meta.title.clone());
+                    all_rows.push(
                         search_result_row(
                             row_index,
                             meta.title.clone(),
@@ -456,8 +428,11 @@ impl Render for SidebarView {
                                 t_sw.update(cx, |v, cx| { v.switch_session(id, cx); });
                             },
                         )
-                        .into_any_element(),
-                    ));
+                        // 右键 = 会话菜单（web 行统一挂 useContextMenu 触发器）
+                        .context_menu(move |menu, _, _| {
+                            session_menu(menu, &menu_app, &menu_id, &menu_title)
+                        })
+                        .into_any_element());
                     row_index += 1;
                     shown += 1;
                 }
@@ -474,7 +449,6 @@ impl Render for SidebarView {
                         listed.insert(hit.session_id.clone());
                         let t_sw = this.clone();
                         let id = dsh_llm::SessionId::new(hit.session_id.clone());
-                        let key = format!("sbrow-{row_index}");
                         let active = hit.session_id == current_id.as_str();
                         let title = hit.title.clone().unwrap_or_else(|| "未命名".into());
                         let ws_label = hit
@@ -482,8 +456,9 @@ impl Render for SidebarView {
                             .clone()
                             .and_then(|cwd| self.workspaces.iter().find(|w| w.id == cwd).map(|w| w.title.clone()));
                         let snippet = hit.snippet.clone();
-                        all_rows.push(anchored_row(
-                            key,
+                        let (menu_app, menu_id, menu_title) =
+                            (this.clone(), hit.session_id.clone(), title.clone());
+                        all_rows.push(
                             search_result_row(
                                 row_index,
                                 title,
@@ -496,8 +471,10 @@ impl Render for SidebarView {
                                     t_sw.update(cx, |v, cx| { v.switch_session(id, cx); });
                                 },
                             )
-                            .into_any_element(),
-                        ));
+                            .context_menu(move |menu, _, _| {
+                                session_menu(menu, &menu_app, &menu_id, &menu_title)
+                            })
+                            .into_any_element());
                         row_index += 1;
                         shown += 1;
                     }
@@ -507,8 +484,7 @@ impl Render for SidebarView {
                 }
                 // 空态（上游 search.noMatches）
                 if shown == 0 && !(self.searching && content.is_none()) {
-                    all_rows.push(anchored_row(
-                        format!("sbrow-{row_index}"),
+                    all_rows.push(
                         div()
                             .min_h(px(28.0))
                             .px_2()
@@ -517,14 +493,12 @@ impl Render for SidebarView {
                             .text_size(px(12.0))
                             .line_height(px(17.0))
                             .text_color(theme::t().text_3)
-                            .child("无匹配会话").into_any_element(),
-                    ));
+                            .child("无匹配会话").into_any_element());
                     row_index += 1;
                 }
                 // 超限提示（上游 search.hasMore：仅显示前 20 条）
                 if has_more {
-                    all_rows.push(anchored_row(
-                        format!("sbrow-{row_index}"),
+                    all_rows.push(
                         div()
                             .min_h(px(24.0))
                             .px_2()
@@ -533,8 +507,7 @@ impl Render for SidebarView {
                             .text_size(px(12.0))
                             .line_height(px(17.0))
                             .text_color(theme::t().text_3)
-                            .child("仅显示前 20 条结果，请缩小搜索范围。").into_any_element(),
-                    ));
+                            .child("仅显示前 20 条结果，请缩小搜索范围。").into_any_element());
                     row_index += 1;
                 }
             }
@@ -553,11 +526,9 @@ impl Render for SidebarView {
                     let t_toggle = sb.clone();
                     let t_plus = this.clone();
                     let t_sb_uncollapse = sb.clone();
-                    let t_more = sb.clone();
                     let group: SharedString = format!("ws-{wid}").into();
                     let g2 = group.clone();
-                    all_rows.push(anchored_row(
-                        format!("sbrow-{row_index}"),
+                    all_rows.push(
                         div()
                             .id(SharedString::from(format!("ws-row-{wid}")))
                             .group(group)
@@ -630,40 +601,34 @@ impl Render for SidebarView {
                                         b
                                     })
                                     .child({
-                                        let w = wid.clone();
-                                        let key = format!("sbrow-{row_index}");
-                                        let kb = key.clone();
-                                        let slot = row_bounds.clone();
-                                        div()
-                                            .id(SharedString::from(format!("ws-more-{w}")))
+                                        // 「…」= 官方下拉（web ContextMenuButton：
+                                        // 菜单开在按钮左下）。mouse down 即阻断
+                                        // 冒泡——点 … 只开菜单，不折叠/展开工作区
+                                        let menu_app = this.clone();
+                                        let menu_ws = wid.clone();
+                                        Button::new(SharedString::from(format!("ws-more-{wid}")))
+                                            .custom(crate::kit::quiet_bg(cx, theme::t().text_2, theme::t().active))
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Ellipsis)
                                             .size(px(16.0))
+                                            .p_0()
+                                            .flex_none()
                                             .rounded(px(4.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(theme::t().active))
-                                            .on_click(move |click, _, cx| {
-                                                // 行内按钮阻断冒泡：点 … 只开菜单，
-                                                // 不同时触发工作区折叠/展开
-                                                cx.stop_propagation();
-                                                let w = w.clone();
-                                                let y = slot.borrow().get(kb.as_str())
-                                                    .map(|b| f32::from(b.origin.y + b.size.height))
-                                                    .unwrap_or_else(|| crate::click_anchor_y(click));
-                                                t_more.update(cx, |v, cx| {
-                                                    v.sidebar_menu = Some(("ws".into(), w, y));
-                                                    cx.notify();
-                                                });
+                                            .dropdown_menu(move |menu, _, _| {
+                                                workspace_menu(menu, &menu_app, &menu_ws)
                                             })
-                                            .child(Icon::new(IconName::Ellipsis).size(px(12.0)).text_color(theme::t().text_2))
                                     }),
                             )
                             .child(Icon::new(if wcollapsed { IconName::ChevronRight } else { IconName::ChevronDown })
                                 .size(px(12.0))
                                 .text_color(theme::t().caption))
-                            .into_any_element(),
-                    ));
+                            // 右键 = 工作区菜单（web 行统一挂 useContextMenu 触发器）
+                            .context_menu({
+                                let menu_app = this.clone();
+                                let menu_ws = wid.clone();
+                                move |menu, _, _| workspace_menu(menu, &menu_app, &menu_ws)
+                            })
+                            .into_any_element());
                     row_index += 1;
                 }
                 // --- 该组会话行 ---
@@ -700,38 +665,22 @@ impl Render for SidebarView {
                             let id = meta.id.clone();
                             let active = meta.id == current_id;
                             {
-                                let t_m = sb.clone();
-                                let id_m = meta.id.as_str().to_string();
-                                let t_rc = t_m.clone();
-                                let id_rc = id_m.clone();
-                                let key = format!("sbrow-{row_index}");
-                                let kb = key.clone();
-                                let slot = row_bounds.clone();
-                                all_rows.push(anchored_row(
-                                    key,
-                                        session_row(row_index, meta.title.clone(), meta.time_label.clone(), active, meta.blank, self.running_ids.contains(&meta.id), move |_, _, cx| {
+                                // 「…」下拉与右键菜单共用同一组装函数
+                                let menu_app = this.clone();
+                                let menu_id = meta.id.as_str().to_string();
+                                let menu_title = meta.title.clone();
+                                all_rows.push(
+                                    session_row(row_index, meta.title.clone(), meta.time_label.clone(), active, meta.blank, self.running_ids.contains(&meta.id), cx, move |_, _, cx| {
                                         let id = id.clone();
                                         t_sw.update(cx, |v, cx| { v.switch_session(id, cx); });
-                                    }, move |click, _, cx| {
-                                        let id = id_m.clone();
-                                        let y = slot.borrow().get(kb.as_str())
-                                            .map(|b| f32::from(b.origin.y + b.size.height))
-                                            .unwrap_or_else(|| crate::click_anchor_y(click));
-                                        t_m.update(cx, |v, cx| {
-                                            v.sidebar_menu = Some(("session".into(), id, y));
-                                            cx.notify();
-                                        });
+                                    }, {
+                                        let menu_app = menu_app.clone();
+                                        let menu_id = menu_id.clone();
+                                        let menu_title = menu_title.clone();
+                                        move |menu, _, _| session_menu(menu, &menu_app, &menu_id, &menu_title)
                                     })
-                                    .on_mouse_down(gpui::MouseButton::Right, move |event, _, cx| {
-                                        let id = id_rc.clone();
-                                        let y = f32::from(event.position.y) + 12.0;
-                                        t_rc.update(cx, |v, cx| {
-                                            v.sidebar_menu = Some(("session".into(), id, y));
-                                            cx.notify();
-                                        });
-                                    })
-                                    .into_any_element(),
-                                ));
+                                    .context_menu(move |menu, _, _| session_menu(menu, &menu_app, &menu_id, &menu_title))
+                                    .into_any_element());
                             }
                             row_index += 1;
                         }
@@ -754,39 +703,23 @@ impl Render for SidebarView {
                 let t_sw = this.clone();
                 let id = meta.id.clone();
                 let active = meta.id == current_id;
-                let t_m = sb.clone();
-                let id_m = meta.id.as_str().to_string();
-                let t_rc = t_m.clone();
-                let id_rc = id_m.clone();
                 {
-                    let key = format!("sbrow-{row_index}");
-                    let kb = key.clone();
-                    let slot = row_bounds.clone();
-                    all_rows.push(anchored_row(
-                        key,
-                        session_row(row_index, meta.title.clone(), meta.time_label.clone(), active, meta.blank, self.running_ids.contains(&meta.id), move |_, _, cx| {
+                    // 「…」下拉与右键菜单共用同一组装函数
+                    let menu_app = this.clone();
+                    let menu_id = meta.id.as_str().to_string();
+                    let menu_title = meta.title.clone();
+                    all_rows.push(
+                        session_row(row_index, meta.title.clone(), meta.time_label.clone(), active, meta.blank, self.running_ids.contains(&meta.id), cx, move |_, _, cx| {
                             let id = id.clone();
                             t_sw.update(cx, |v, cx| { v.switch_session(id, cx); });
-                        }, move |click, _, cx| {
-                            let id = id_m.clone();
-                            let y = slot.borrow().get(kb.as_str())
-                                .map(|b| f32::from(b.origin.y + b.size.height))
-                                .unwrap_or_else(|| crate::click_anchor_y(click));
-                            t_m.update(cx, |v, cx| {
-                                v.sidebar_menu = Some(("session".into(), id, y));
-                                cx.notify();
-                            });
+                        }, {
+                            let menu_app = menu_app.clone();
+                            let menu_id = menu_id.clone();
+                            let menu_title = menu_title.clone();
+                            move |menu, _, _| session_menu(menu, &menu_app, &menu_id, &menu_title)
                         })
-                        .on_mouse_down(gpui::MouseButton::Right, move |event, _, cx| {
-                            let id = id_rc.clone();
-                            let y = f32::from(event.position.y) + 12.0;
-                            t_rc.update(cx, |v, cx| {
-                                v.sidebar_menu = Some(("session".into(), id, y));
-                                cx.notify();
-                            });
-                        })
-                        .into_any_element(),
-                    ));
+                        .context_menu(move |menu, _, _| session_menu(menu, &menu_app, &menu_id, &menu_title))
+                        .into_any_element());
                 }
                 row_index += 1;
             }
@@ -1040,18 +973,15 @@ impl Render for SidebarView {
                         .when(!self.search_open, |hdr| {
                             // web .headerActions：搜索展开时整簇隐藏
                             hdr.child({
-                                let anchor_bounds = self.sb_anchor_bounds.clone();
-                                // 包一层捕获按钮窗口 bounds（菜单锚定基准）
-                                div()
-                                    .on_children_prepainted(move |children, _, _| {
-                                        *anchor_bounds.borrow_mut() = children.first().cloned();
+                                let menu_sb = t_view_menu.clone();
+                                // 视图选项 = 官方下拉。web ViewOptionsMenu 的
+                                // align=end：菜单右缘对齐按钮右缘、下方 4px
+                                icon_btn("sb-view", IconName::Ellipsis, theme::t().text_2, "视图选项", cx, |_, _, _| ())
+                                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                                        let (group_flat, order_manual) =
+                                            menu_sb.read_with(cx, |v, _| (v.group_flat, v.order_manual));
+                                        view_menu(menu, &menu_sb, group_flat, order_manual)
                                     })
-                                    .child(icon_btn("sb-view", IconName::Ellipsis, theme::t().text_2, "视图选项", cx, move |_, _, cx| {
-                                        t_view_menu.update(cx, |v, cx| {
-                                            v.sidebar_menu = Some(("view".into(), String::new(), 96.0));
-                                            cx.notify();
-                                        });
-                                    }))
                             })
                             .child(
                                 icon_btn("sb-add-workspace", IconName::Plus, theme::t().text_2, "添加工作区", cx, move |_, window, cx| {
@@ -1120,249 +1050,6 @@ impl Render for SidebarView {
                                 )),
                         ),
                 )
-                .when_some(self.sidebar_menu.clone(), |col, (kind, target, y)| {
-                    // 点外关闭（同 hero 面板）：定位壳铺满侧栏来承接菜单
-                    // （taffy 绝对定位以直接父容器为基准），菜单 bounds 经
-                    // prepaint 捕获；canvas 在 paint 阶段注册窗口级 mousedown，
-                    // Bubble 相且落点在菜单外才收起。
-                    let menu_bounds = std::sync::Arc::new(std::sync::Mutex::new(None::<Bounds<Pixels>>));
-                    let t_dismiss = sb.clone();
-                    // 视图菜单锚定触发按钮（web portal align=end：按钮下方
-                    // 4px、右缘对齐按钮右缘）；行菜单（ws/session）保持
-                    // 旧的全宽位。卡规格：min 218 / max 360、r12、
-                    // inverted 发丝边、specific-menu 底（web .list）
-                    let anchor = if kind == "view" {
-                        match (
-                            self.sb_anchor_bounds.borrow().clone(),
-                            self.sb_col_bounds.borrow().clone(),
-                        ) {
-                            (Some(a), Some(c)) => {
-                                // web place() 的视口夹取：x = 按钮右缘 - 菜单宽，
-                                // 两侧留 12px。菜单实际宽即 min-width 218（内容
-                                // 不超）；侧栏过窄时左缘夹在 12px，右缘溢进中栏
-                                // 而不是被窗口裁掉
-                                let btn_right = f32::from(a.origin.x + a.size.width - c.origin.x);
-                                let menu_w = 218.0;
-                                let upper = (vw - menu_w - 12.0).max(12.0);
-                                Some((
-                                    f32::from(a.origin.y + a.size.height - c.origin.y) + 4.0,
-                                    (btn_right - menu_w).clamp(12.0, upper),
-                                ))
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    col.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .on_children_prepainted({
-                                let mb = menu_bounds.clone();
-                                move |children, _, _| {
-                                    *mb.lock().unwrap() = children.first().cloned();
-                                }
-                            })
-                            .child(
-                        div()
-                            .id("sb-menu")
-                            .absolute()
-                            // 不透明卡面：遮住后方元素的 hover/点击
-                            .occlude()
-                            .map(|d| {
-                                if let Some((top, left)) = anchor {
-                                    d.top(px(top)).left(px(left))
-                                } else {
-                                    // 行菜单（ws/session）：y 是触发行的窗口
-                                    // 底缘（prepaint 捕获的行 bounds），换算成
-                                    // 列内 top 再留 4px 间隙——位置恒定，免疫
-                                    // 列表滚动与点击落点漂移
-                                    let top = match self.sb_col_bounds.borrow().clone() {
-                                        Some(c) => y - f32::from(c.origin.y) + 4.0,
-                                        None => y,
-                                    };
-                                    d.top(px(top)).left(px(8.0)).right(px(8.0))
-                                }
-                            })
-                            .min_w(px(218.0))
-                            .max_w(px(360.0))
-                            .v_flex()
-                            .p(px(4.0))
-                            // web MenuDropdown 卡（alpha.4）：r20、border 撤
-                            // 掉、描边重绑 l1 画进 elevation-prominent
-                            .rounded(px(20.0))
-                            .bg(theme::t().menu)
-                            .shadow(theme::elevation_prominent())
-                            .children(if kind == "view" {
-                                // 视图选项（web ViewOptionsMenu：分组 label + 单选 + 分隔 + 排序）
-                                let t1 = sb.clone();
-                                let t2 = sb.clone();
-                                let t3 = sb.clone();
-                                let t4 = sb.clone();
-                                vec![
-                                    crate::sb_menu_label("分组方式").into_any_element(),
-                                    crate::sb_menu_check_row(
-                                        "view-group-ws",
-                                        "按工作区",
-                                        !self.group_flat,
-                                        move |_, _, cx| t1.update(cx, |v, cx| {
-                                            v.group_flat = false;
-                                            v.sidebar_menu = None;
-                                            cx.notify();
-                                        }),
-                                    ).into_any_element(),
-                                    crate::sb_menu_check_row(
-                                        "view-group-flat",
-                                        "单列表",
-                                        self.group_flat,
-                                        move |_, _, cx| t2.update(cx, |v, cx| {
-                                            v.group_flat = true;
-                                            v.sidebar_menu = None;
-                                            cx.notify();
-                                        }),
-                                    ).into_any_element(),
-                                    crate::sb_menu_divider().into_any_element(),
-                                    crate::sb_menu_label("排序方式").into_any_element(),
-                                    crate::sb_menu_check_row(
-                                        "view-order-manual",
-                                        "手动排序",
-                                        self.order_manual,
-                                        move |_, _, cx| t3.update(cx, |v, cx| {
-                                            v.order_manual = true;
-                                            v.sidebar_menu = None;
-                                            cx.notify();
-                                        }),
-                                    ).into_any_element(),
-                                    crate::sb_menu_check_row(
-                                        "view-order-updated",
-                                        "最近更新",
-                                        !self.order_manual,
-                                        move |_, _, cx| t4.update(cx, |v, cx| {
-                                            v.order_manual = false;
-                                            v.sidebar_menu = None;
-                                            cx.notify();
-                                        }),
-                                    ).into_any_element(),
-                                ]
-                            } else if kind == "ws" {
-                                let t1 = sb.clone();
-                                let t2 = sb.clone();
-                                let t_app1 = this.clone();
-                                let t_app2 = this.clone();
-                                let id1 = target.clone();
-                                let id2 = target.clone();
-                                vec![
-                                    crate::sb_menu_row("ws-rename", "重命名", false, move |_, _, cx| {
-                                        let id = id1.clone();
-                                        t1.update(cx, |v, cx| { v.sidebar_menu = None; cx.notify(); });
-                                        t_app1.update(cx, |v, cx| {
-                                            v.renaming_workspace = Some(id);
-                                            cx.notify();
-                                        });
-                                    }).into_any_element(),
-                                    crate::sb_menu_row("ws-delete", "删除工作区", true, move |_, _, cx| {
-                                        let id = id2.clone();
-                                        t2.update(cx, |v, cx| { v.sidebar_menu = None; cx.notify(); });
-                                        t_app2.update(cx, |v, cx| {
-                                            v.delete_workspace(&id);
-                                            v.refresh_sidebar(cx);
-                                        });
-                                    }).into_any_element(),
-                                ]
-                            } else {
-                                // web Rows 会话菜单三项 + 本地删除：rename / fork / archive / delete
-                                let t_m = sb.clone();
-                                let t_app1 = this.clone();
-                                let t_app2 = this.clone();
-                                let t_app3 = this.clone();
-                                let t_app4 = this.clone();
-                                let id1 = target.clone();
-                                let id2 = target.clone();
-                                let id3 = target.clone();
-                                let id4 = target.clone();
-                                let title = self
-                                    .sessions
-                                    .iter()
-                                    .find(|m| m.id.as_str() == target)
-                                    .map(|m| m.title.clone())
-                                    .unwrap_or_default();
-                                let title4 = title.clone();
-                                vec![
-                                    crate::sb_menu_row("sess-rename", "重命名", false, move |_, window, cx| {
-                                        let id = id1.clone();
-                                        let title = title.clone();
-                                        t_m.update(cx, |v, cx| { v.sidebar_menu = None; cx.notify(); });
-                                        t_app1.update(cx, |v, cx| {
-                                            v.renaming_session = Some(id);
-                                            v.rename_input.update(cx, |s, cx| {
-                                                s.set_value(&title, window, cx);
-                                            });
-                                            cx.notify();
-                                        });
-                                    }).into_any_element(),
-                                    crate::sb_menu_row("sess-fork", "分叉会话", false, move |_, _, cx| {
-                                        let id = id2.clone();
-                                        let sid = dsh_llm::SessionId::new(id);
-                                        t_app2.update(cx, |v, cx| {
-                                            v.fork_session(&sid, cx);
-                                        });
-                                    }).into_any_element(),
-                                    // web：归档不触碰日志，不作破坏性标红
-                                    crate::sb_menu_row("sess-archive", "归档会话", false, move |_, _, cx| {
-                                        let id = id3.clone();
-                                        let sid = dsh_llm::SessionId::new(id);
-                                        t_app3.update(cx, |v, cx| {
-                                            v.archive_session(&sid, cx);
-                                        });
-                                    }).into_any_element(),
-                                    // 删除（用户定向本地功能；上游仅归档）：
-                                    //破坏性——红字、先进确认弹窗
-                                    crate::sb_menu_row("sess-delete", "删除会话", true, move |_, _, cx| {
-                                        let id = id4.clone();
-                                        t_app4.update(cx, |v, cx| {
-                                            v.confirm_session_delete = Some((id, title4.clone()));
-                                            cx.notify();
-                                        });
-                                    }).into_any_element(),
-                                ]
-                            }),
-                        ),
-                    )
-                    .child(
-                        // canvas 必须脱流（同 hero：gap 型 v_flex 会多一条间隙）
-                        div().absolute().child(canvas(
-                            move |_, _, _| {},
-                            move |_, _, window, _| {
-                                let bounds = menu_bounds
-                                    .lock()
-                                    .unwrap()
-                                    .clone()
-                                    .unwrap_or_default();
-                                window.on_mouse_event(
-                                    move |event: &MouseDownEvent, phase: DispatchPhase, _, cx| {
-                                        // Capture 相：先于元素回调关闭旧菜单——
-                                        // 点另一行的 … 时新菜单随后被元素回调
-                                        // 打开，一次点击即完成「移动」
-                                        if phase == DispatchPhase::Capture
-                                            && !bounds.contains(&event.position)
-                                        {
-                                            t_dismiss.update(cx, |v, cx| {
-                                                if v.sidebar_menu.is_some() {
-                                                    v.sidebar_menu = None;
-                                                    cx.notify();
-                                                }
-                                            });
-                                        }
-                                    },
-                                );
-                            },
-                        )),
-                    )
-                })
                 .when(self.search_open, |col| {
                     // web WorkspaceBrowser 外点收起：点搜索药丸之外先失焦，
                     // 查询为空才收起；非空保持展开（结果仍可见）
@@ -1421,4 +1108,129 @@ impl Render for SidebarView {
         }
         col
     }
+}
+
+// --- 菜单内容组装（「…」下拉与右键上下文菜单共用） ------------------------------
+//
+// 卡与行的外观由 `kit::MenuRow` 钉到 web 标尺（ui-primitives Menu：r20 卡、
+// elevation-prominent、行 hover 浅底且字色不变）；菜单的最小/最大宽取 web
+// `.list`（min 144 / max 360；视图菜单 `.viewOptionsMenu` min 200）。
+
+/// 会话行菜单：web Rows 会话菜单三项 + 本地删除——rename / fork / archive / delete。
+fn session_menu(menu: PopupMenu, app: &Entity<AppView>, id: &str, title: &str) -> PopupMenu {
+    let (rename, fork, archive, delete) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let (id, title) = (id.to_string(), title.to_string());
+    kit::menu_sized(kit::MenuRow::Standard.menu(menu), 144.0, 360.0, None)
+        .item(PopupMenuItem::new("重命名").on_click({
+            let (app, id, title) = (rename.clone(), id.clone(), title.clone());
+            move |_, window, cx| {
+                let (id, title) = (id.clone(), title.clone());
+                app.update(cx, |v, cx| {
+                    v.renaming_session = Some(id);
+                    v.rename_input.update(cx, |s, cx| s.set_value(&title, window, cx));
+                    cx.notify();
+                });
+            }
+        }))
+        .item(PopupMenuItem::new("分叉会话").on_click({
+            let (app, id) = (fork.clone(), id.clone());
+            move |_, _, cx| {
+                let sid = dsh_llm::SessionId::new(id.clone());
+                app.update(cx, |v, cx| v.fork_session(&sid, cx));
+            }
+        }))
+        // web：归档不触碰日志，不作破坏性标红
+        .item(PopupMenuItem::new("归档会话").on_click({
+            let (app, id) = (archive.clone(), id.clone());
+            move |_, _, cx| {
+                let sid = dsh_llm::SessionId::new(id.clone());
+                app.update(cx, |v, cx| v.archive_session(&sid, cx));
+            }
+        }))
+        // 删除（用户定向本地功能；上游仅归档）：破坏性——红字，先进确认弹窗
+        .item(
+            PopupMenuItem::new("删除会话")
+                .danger()
+                .on_click({
+                    let (app, id, title) = (delete.clone(), id.clone(), title.clone());
+                    move |_, _, cx| {
+                        let (id, title) = (id.clone(), title.clone());
+                        app.update(cx, |v, cx| {
+                            v.confirm_session_delete = Some((id, title));
+                            cx.notify();
+                        });
+                    }
+                }),
+        )
+}
+
+/// 工作区行菜单：rename / delete。
+fn workspace_menu(menu: PopupMenu, app: &Entity<AppView>, ws: &str) -> PopupMenu {
+    let (rename, delete) = (app.clone(), app.clone());
+    let (id, delete_id) = (ws.to_string(), ws.to_string());
+    kit::menu_sized(kit::MenuRow::Standard.menu(menu), 144.0, 360.0, None)
+        .item(PopupMenuItem::new("重命名").on_click(move |_, _, cx| {
+            let id = id.clone();
+            rename.update(cx, |v, cx| {
+                v.renaming_workspace = Some(id);
+                cx.notify();
+            });
+        }))
+        .item(
+            PopupMenuItem::new("删除工作区")
+                .danger()
+                .on_click(move |_, _, cx| {
+                    let id = delete_id.clone();
+                    delete.update(cx, |v, cx| {
+                        v.delete_workspace(&id);
+                        v.refresh_sidebar(cx);
+                    });
+                }),
+        )
+}
+
+/// 视图选项菜单（web ViewOptionsMenu 的分组 / 排序两组）：分组 label + 单选行，
+/// 选中项尾部带勾。web 现行版每行带图标并多一组「归档筛选」、多一种
+/// workspace-tree 分组——属上游功能差距（见 backlog），这里保持既有两项。
+fn view_menu(
+    menu: PopupMenu,
+    sb: &Entity<SidebarView>,
+    group_flat: bool,
+    order_manual: bool,
+) -> PopupMenu {
+    let (group_ws, group_flat_pick, order_manual_pick, order_updated_pick) =
+        (sb.clone(), sb.clone(), sb.clone(), sb.clone());
+    kit::menu_sized(
+        kit::MenuRow::Dense.menu(menu).check_side(Side::Right),
+        200.0,
+        360.0,
+        None,
+    )
+    .label("分组方式")
+    .item(PopupMenuItem::new("按工作区").checked(!group_flat).on_click(move |_, _, cx| {
+        group_ws.update(cx, |v, cx| {
+            v.group_flat = false;
+            cx.notify();
+        });
+    }))
+    .item(PopupMenuItem::new("单列表").checked(group_flat).on_click(move |_, _, cx| {
+        group_flat_pick.update(cx, |v, cx| {
+            v.group_flat = true;
+            cx.notify();
+        });
+    }))
+    .separator()
+    .label("排序方式")
+    .item(PopupMenuItem::new("手动排序").checked(order_manual).on_click(move |_, _, cx| {
+        order_manual_pick.update(cx, |v, cx| {
+            v.order_manual = true;
+            cx.notify();
+        });
+    }))
+    .item(PopupMenuItem::new("最近更新").checked(!order_manual).on_click(move |_, _, cx| {
+        order_updated_pick.update(cx, |v, cx| {
+            v.order_manual = false;
+            cx.notify();
+        });
+    }))
 }

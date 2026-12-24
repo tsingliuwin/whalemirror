@@ -5,14 +5,14 @@ use crate::beyond_window::ExtendBeyondWindow as _;
 use crate::menu::menu_item::MenuItemElement;
 use crate::scroll::ScrollableElement;
 use crate::styled::concentric_radius;
-use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
+use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
 use crate::{Side, Size, kbd::Kbd};
 use gpui::{
-    Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
-    Edges, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
-    prelude::FluentBuilder, px, rems,
+    Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Background, Bounds, Context,
+    DismissEvent, Edges, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window,
+    anchored, canvas, deferred, div, prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
@@ -386,6 +386,18 @@ pub struct PopupMenu {
     /// The side of its parent menu this submenu is on, as last drawn.
     side: Side,
 
+    // [dsh] Appearance overrides for an application that pins its own menu
+    // design: the row style (height, padding, typography, radius), the group
+    // label style, the separator style, the surface style on top of the
+    // popover style, and the highlight colors (the theme's `accent` may be
+    // unusable as a selection color). Each is applied last, so it wins over
+    // the built-in metrics.
+    item_style: Option<StyleRefinement>,
+    label_style: Option<StyleRefinement>,
+    separator_style: Option<StyleRefinement>,
+    container_style: Option<StyleRefinement>,
+    highlight: Option<(Background, Hsla)>,
+
     /// Paint priority for this menu layer. The top-level menu starts at 1 and
     /// each nested submenu increments it, so deeper levels are always drawn on
     /// top of shallower ones. This fixes background content (e.g. the
@@ -438,6 +450,12 @@ impl PopupMenu {
             size: Size::default(),
             side: Side::Right,
             priority: gpui_base::POPUP_PRIORITY,
+            // [dsh] Appearance overrides; see the fields.
+            item_style: None,
+            label_style: None,
+            separator_style: None,
+            container_style: None,
+            highlight: None,
             _subscriptions: vec![],
         }
     }
@@ -564,6 +582,43 @@ impl PopupMenu {
     /// Set the menu to show external link icon, default is true.
     pub fn external_link_icon(mut self, visible: bool) -> Self {
         self.external_link_icon = visible;
+        self
+    }
+
+    /// [dsh] Override the style of the menu's rows (items, element items,
+    /// submenus and links): their height, padding, typography and radius.
+    /// Applied over the built-in row metrics. Separators and group labels
+    /// keep their own layout.
+    pub fn item_style(mut self, style: StyleRefinement) -> Self {
+        self.item_style = Some(style);
+        self
+    }
+
+    /// [dsh] Override the style of the menu's group labels.
+    pub fn label_style(mut self, style: StyleRefinement) -> Self {
+        self.label_style = Some(style);
+        self
+    }
+
+    /// [dsh] Override the style of the menu's separators. The built-in one is
+    /// a 2px row drawing a bottom border; a refinement that sets its own
+    /// height, margins, background or border lands over it.
+    pub fn separator_style(mut self, style: StyleRefinement) -> Self {
+        self.separator_style = Some(style);
+        self
+    }
+
+    /// [dsh] Override the menu surface's style (background, border, radius,
+    /// shadow) on top of the popover style.
+    pub fn container_style(mut self, style: StyleRefinement) -> Self {
+        self.container_style = Some(style);
+        self
+    }
+
+    /// [dsh] Override the highlight (hover / keyboard-selected) colors of
+    /// rows. Danger items keep their danger colors.
+    pub fn highlight(mut self, background: impl Into<Background>, foreground: impl Into<Hsla>) -> Self {
+        self.highlight = Some((background.into(), foreground.into()));
         self
     }
 
@@ -1406,6 +1461,9 @@ impl PopupMenu {
             Size::Small => rems(1.25),
             _ => rems(1.625),
         };
+        // [dsh] An application's `item_style` brings its own row height, so the
+        // built-in fixed one is left out.
+        let fixed_height = self.item_style.is_none().then_some(item_height);
 
         let this = MenuItemElement::new(ix)
             .relative()
@@ -1544,7 +1602,8 @@ impl PopupMenu {
                 })
                 .disabled(*disabled)
                 .danger(*danger)
-                .h(item_height)
+                // [dsh] See `fixed_height`.
+                .when_some(fixed_height, |this, height| this.h(height))
                 .gap_x_1()
                 .children(Self::render_icon(
                     has_left_icon,
@@ -1823,6 +1882,10 @@ impl Render for PopupMenu {
             .text_color(cx.theme().popover_foreground)
             .relative()
             .occlude()
+            // [dsh] The application's surface style goes over the popover style.
+            .when_some(self.container_style.clone(), |this, style| {
+                this.refine_style(&style)
+            })
             .child(
                 v_flex()
                     .id("items")
@@ -1850,9 +1913,35 @@ impl Render for PopupMenu {
                                 if is_menu_item {
                                     position += 1;
                                 }
+                                // [dsh] Appearance overrides land after the
+                                // built-in row metrics and colors.
+                                let (item_style, label_style, separator_style, highlight) = (
+                                    self.item_style.clone(),
+                                    self.label_style.clone(),
+                                    self.separator_style.clone(),
+                                    self.highlight,
+                                );
                                 self.render_item(ix, item, options, window, cx)
                                     .when(is_menu_item, |this| {
                                         this.position_in_set(position, set_size)
+                                    })
+                                    .when_some(highlight, |this, (background, foreground)| {
+                                        this.highlight(background, foreground)
+                                    })
+                                    .when(matches!(item, PopupMenuItem::Label(_)), |this| {
+                                        this.when_some(label_style, |this, style| {
+                                            this.refine_style(&style)
+                                        })
+                                    })
+                                    .when(matches!(item, PopupMenuItem::Separator), |this| {
+                                        this.when_some(separator_style, |this, style| {
+                                            this.refine_style(&style)
+                                        })
+                                    })
+                                    .when(is_menu_item, |this| {
+                                        this.when_some(item_style, |this, style| {
+                                            this.refine_style(&style)
+                                        })
                                     })
                             }),
                     ),

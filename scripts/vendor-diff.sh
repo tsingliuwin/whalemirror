@@ -46,4 +46,7 @@ gen gpui-base "$BASE_VER" \
   src/text/node.rs \
   src/text/style.rs
 gen gpui-component "$COMP_VER" \
-  src/text/mod.rs
+  src/text/mod.rs \
+  src/menu/dropdown_menu.rs \
+  src/menu/popup_menu.rs \
+  src/menu/menu_item.rs

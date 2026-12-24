@@ -1,6 +1,6 @@
 use crate::{ActiveTheme, Disableable, StyledExt, h_flex};
 use gpui::{
-    AnyElement, App, Background, ClickEvent, ElementId, InteractiveElement, IntoElement,
+    AnyElement, App, Background, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Window, accesskit::Toggled, prelude::FluentBuilder as _,
 };
@@ -20,6 +20,10 @@ pub(crate) struct MenuItemElement {
     danger: bool,
     selected: bool,
     checked: Option<bool>,
+    /// [dsh] Highlight (hover / keyboard-selected) colors set by the menu.
+    /// `None` uses the theme's `accent` / `accent_foreground`; a danger item
+    /// keeps its danger colors either way.
+    highlight: Option<(Background, Hsla)>,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
     on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
     children: SmallVec<[AnyElement; 2]>,
@@ -39,6 +43,7 @@ impl MenuItemElement {
             danger: false,
             selected: false,
             checked: None,
+            highlight: None,
             on_click: None,
             on_hover: None,
             children: SmallVec::new(),
@@ -54,6 +59,12 @@ impl MenuItemElement {
     /// Style the item as a destructive action using danger colors on hover and selection.
     pub(crate) fn danger(mut self, danger: bool) -> Self {
         self.danger = danger;
+        self
+    }
+
+    /// [dsh] Override the highlight (hover / selected) colors; see `highlight`.
+    pub(crate) fn highlight(mut self, background: Background, foreground: Hsla) -> Self {
+        self.highlight = Some((background, foreground));
         self
     }
 
@@ -161,6 +172,10 @@ impl RenderOnce for MenuItemElement {
             .when(!self.disabled, |this| {
                 let (highlight_bg, highlight_fg): (Background, _) = if self.danger {
                     (cx.theme().danger.opacity(0.12).into(), cx.theme().danger)
+                } else if let Some((background, foreground)) = self.highlight {
+                    // [dsh] Menu-set highlight colors; the theme's accent may
+                    // be unsuitable as a selection color for an application.
+                    (background, foreground)
                 } else {
                     (
                         cx.theme().tokens.accent.into(),

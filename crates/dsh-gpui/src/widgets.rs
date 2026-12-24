@@ -6,6 +6,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_component::{tooltip::Tooltip, Icon, IconName, Sizable as _, Size, StyledExt};
 use gpui_base::text::{TextView, TextViewStyle};
 
@@ -365,7 +366,8 @@ pub(crate) fn rail_icon(
         .child(Icon::new(icon).size(px(18.0)))
 }
 /// 侧栏会话行（web .sessionRow：32px、r8、选中/hover 白 8%，
-/// 右侧时间 hover 时切换为「…」操作钮）。
+/// 右侧时间 hover 时切换为「…」操作钮）。操作钮是官方 Button.dropdown_menu：
+/// 菜单内容由调用方经 `more_menu` 组装（与右键上下文菜单共用同一组装函数）。
 pub(crate) fn session_row(
     index: usize,
     title: String,
@@ -373,8 +375,9 @@ pub(crate) fn session_row(
     active: bool,
     blank: bool,
     running: bool,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    more_menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 ) -> Stateful<Div> {
     let id: SharedString = format!("session-{title}-{index}").into();
     let group: SharedString = format!("session-row-{index}").into();
@@ -447,24 +450,21 @@ pub(crate) fn session_row(
         })
         .when(!blank, |d| {
             d.child(
-                // hover 显现的「…」（web 会话行 hover 切换：time 让位给菜单钮）
-                div()
-                    .id(SharedString::from(format!("session-more-{index}")))
+                // hover 显现的「…」（web 会话行 hover 切换：time 让位给菜单钮）。
+                // 官方下拉在 mouse down 就阻断冒泡并开合菜单——点「…」不会
+                // 同时触发行点击（切换会话）
+                Button::new(SharedString::from(format!("session-more-{index}")))
+                    .custom(crate::kit::quiet_bg(cx, theme::t().text_3, theme::t().active))
+                    // Small 档图标 14px（几何由下面的实例样式钉成 16px 方钮）
+                    .with_size(Size::Small)
+                    .icon(IconName::Ellipsis)
                     .size(px(16.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .p_0()
+                    .flex_none()
                     .rounded(px(4.0))
                     .opacity(0.0)
                     .group_hover(group_more, |s| s.opacity(1.0))
-                    .hover(|st| st.bg(theme::t().active))
-                    .cursor_pointer()
-                    // 「…」不是行本身：阻断冒泡，避免同时触发行点击（切换会话）
-                    .on_click(move |click, window, cx| {
-                        cx.stop_propagation();
-                        on_more(click, window, cx);
-                    })
-                    .child(Icon::new(IconName::Ellipsis).size(px(14.0)).text_color(theme::t().text_3)),
+                    .dropdown_menu(more_menu),
             )
         })
 }

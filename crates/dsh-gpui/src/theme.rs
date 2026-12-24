@@ -287,6 +287,11 @@ pub fn apply(mode: ThemeMode, cx: &mut gpui::App) {
         c.muted = tk.layer1.into();
         c.muted_foreground = tk.text_3.into();
 
+        // 浮层卡（官方 Popover / PopupMenu 的 popover_style 读这两位）。菜单卡
+        // 另经 kit::MenuRow 钉到 web 的 menu 底，这里是其余官方浮层的兜底值
+        c.popover = tk.menu.into();
+        c.popover_foreground = tk.text.into();
+
         c.link = tk.accent.into();
         c.link_hover = tk.accent_hover.into();
         c.link_active = tk.accent_hover.into();

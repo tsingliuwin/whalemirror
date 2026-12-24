@@ -29,3 +29,288 @@
  
      gpui_base::TextViewStyle::default()
          .with_foreground(theme.foreground)
+--- a/src/menu/dropdown_menu.rs
++++ b/src/menu/dropdown_menu.rs
+@@ -3,7 +3,7 @@
+ use gpui::{
+     Anchor, AnyElement, App, Context, DismissEvent, Element, ElementId, Entity, FocusHandle,
+     Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+-    RenderOnce, SharedString, Styled, Window, prelude::FluentBuilder,
++    Pixels, RenderOnce, SharedString, Styled, Window, prelude::FluentBuilder,
+ };
+ 
+ use crate::{Selectable, button::Button, menu::PopupMenu, popover::Popover};
+@@ -39,6 +39,11 @@
+     trigger: T,
+     builder: Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
+     on_open_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
++    // [dsh] Pass-through of the underlying `Popover`'s controlled `open` and
++    // `offset`, for a menu a second control also opens (a card standing in for
++    // its chip) and for a design's trigger-to-menu gap other than the default.
++    open: Option<bool>,
++    offset: Option<Pixels>,
+ }
+ 
+ impl<T> DropdownMenuPopover<T>
+@@ -57,6 +62,9 @@
+             trigger,
+             builder: Rc::new(builder),
+             on_open_change: None,
++            // [dsh] Uncontrolled and the default gap unless set.
++            open: None,
++            offset: None,
+         }
+     }
+ 
+@@ -66,6 +74,21 @@
+         self
+     }
+ 
++    /// [dsh] Control the open state, as `Popover::open` does: the trigger still
++    /// toggles it through `on_open_change`, which the caller handles to keep
++    /// its state in step.
++    pub fn open(mut self, open: bool) -> Self {
++        self.open = Some(open);
++        self
++    }
++
++    /// [dsh] Set the gap between the trigger and the menu along the anchor's
++    /// outward direction, as `Popover::offset` does (default: a quarter rem).
++    pub fn offset(mut self, offset: impl Into<Pixels>) -> Self {
++        self.offset = Some(offset.into());
++        self
++    }
++
+     /// Add a callback to be called when the menu opens or closes.
+     ///
+     /// The `&bool` parameter is the **new open state**.
+@@ -114,6 +137,9 @@
+             .overlay_closable(false)
+             .trigger(self.trigger)
+             .anchor(self.anchor)
++            // [dsh] Controlled open state and trigger-to-menu gap, when set.
++            .when_some(self.open, |this, open| this.open(open))
++            .when_some(self.offset, |this, offset| this.offset(offset))
+             .when_some(self.on_open_change, |this, callback| {
+                 this.on_open_change(move |open, window, cx| callback(open, window, cx))
+             })
+--- a/src/menu/popup_menu.rs
++++ b/src/menu/popup_menu.rs
+@@ -5,14 +5,14 @@
+ use crate::menu::menu_item::MenuItemElement;
+ use crate::scroll::ScrollableElement;
+ use crate::styled::concentric_radius;
+-use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, h_flex, v_flex};
++use crate::{ActiveTheme, ElementExt, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex};
+ use crate::{Side, Size, kbd::Kbd};
+ use gpui::{
+-    Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Bounds, Context, DismissEvent,
+-    Edges, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+-    KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
+-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, canvas, deferred, div,
+-    prelude::FluentBuilder, px, rems,
++    Action, Anchor, AnyElement, App, AppContext, AvailableSpace, Background, Bounds, Context,
++    DismissEvent, Edges, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement,
++    IntoElement, KeyBinding, ParentElement, Pixels, Rems, Render, Role, ScrollHandle,
++    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WeakEntity, Window,
++    anchored, canvas, deferred, div, prelude::FluentBuilder, px, rems,
+ };
+ use gpui::{ClickEvent, MouseDownEvent, OwnedMenuItem, Point, Subscription};
+ use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
+@@ -386,6 +386,18 @@
+     /// The side of its parent menu this submenu is on, as last drawn.
+     side: Side,
+ 
++    // [dsh] Appearance overrides for an application that pins its own menu
++    // design: the row style (height, padding, typography, radius), the group
++    // label style, the separator style, the surface style on top of the
++    // popover style, and the highlight colors (the theme's `accent` may be
++    // unusable as a selection color). Each is applied last, so it wins over
++    // the built-in metrics.
++    item_style: Option<StyleRefinement>,
++    label_style: Option<StyleRefinement>,
++    separator_style: Option<StyleRefinement>,
++    container_style: Option<StyleRefinement>,
++    highlight: Option<(Background, Hsla)>,
++
+     /// Paint priority for this menu layer. The top-level menu starts at 1 and
+     /// each nested submenu increments it, so deeper levels are always drawn on
+     /// top of shallower ones. This fixes background content (e.g. the
+@@ -438,6 +450,12 @@
+             size: Size::default(),
+             side: Side::Right,
+             priority: gpui_base::POPUP_PRIORITY,
++            // [dsh] Appearance overrides; see the fields.
++            item_style: None,
++            label_style: None,
++            separator_style: None,
++            container_style: None,
++            highlight: None,
+             _subscriptions: vec![],
+         }
+     }
+@@ -567,6 +585,43 @@
+         self
+     }
+ 
++    /// [dsh] Override the style of the menu's rows (items, element items,
++    /// submenus and links): their height, padding, typography and radius.
++    /// Applied over the built-in row metrics. Separators and group labels
++    /// keep their own layout.
++    pub fn item_style(mut self, style: StyleRefinement) -> Self {
++        self.item_style = Some(style);
++        self
++    }
++
++    /// [dsh] Override the style of the menu's group labels.
++    pub fn label_style(mut self, style: StyleRefinement) -> Self {
++        self.label_style = Some(style);
++        self
++    }
++
++    /// [dsh] Override the style of the menu's separators. The built-in one is
++    /// a 2px row drawing a bottom border; a refinement that sets its own
++    /// height, margins, background or border lands over it.
++    pub fn separator_style(mut self, style: StyleRefinement) -> Self {
++        self.separator_style = Some(style);
++        self
++    }
++
++    /// [dsh] Override the menu surface's style (background, border, radius,
++    /// shadow) on top of the popover style.
++    pub fn container_style(mut self, style: StyleRefinement) -> Self {
++        self.container_style = Some(style);
++        self
++    }
++
++    /// [dsh] Override the highlight (hover / keyboard-selected) colors of
++    /// rows. Danger items keep their danger colors.
++    pub fn highlight(mut self, background: impl Into<Background>, foreground: impl Into<Hsla>) -> Self {
++        self.highlight = Some((background.into(), foreground.into()));
++        self
++    }
++
+     /// Add Menu Item
+     pub fn menu(self, label: impl Into<SharedString>, action: Box<dyn Action>) -> Self {
+         self.menu_with_disabled(label, action, false)
+@@ -1406,6 +1461,9 @@
+             Size::Small => rems(1.25),
+             _ => rems(1.625),
+         };
++        // [dsh] An application's `item_style` brings its own row height, so the
++        // built-in fixed one is left out.
++        let fixed_height = self.item_style.is_none().then_some(item_height);
+ 
+         let this = MenuItemElement::new(ix)
+             .relative()
+@@ -1544,7 +1602,8 @@
+                 })
+                 .disabled(*disabled)
+                 .danger(*danger)
+-                .h(item_height)
++                // [dsh] See `fixed_height`.
++                .when_some(fixed_height, |this, height| this.h(height))
+                 .gap_x_1()
+                 .children(Self::render_icon(
+                     has_left_icon,
+@@ -1823,6 +1882,10 @@
+             .text_color(cx.theme().popover_foreground)
+             .relative()
+             .occlude()
++            // [dsh] The application's surface style goes over the popover style.
++            .when_some(self.container_style.clone(), |this, style| {
++                this.refine_style(&style)
++            })
+             .child(
+                 v_flex()
+                     .id("items")
+@@ -1850,10 +1913,36 @@
+                                 if is_menu_item {
+                                     position += 1;
+                                 }
++                                // [dsh] Appearance overrides land after the
++                                // built-in row metrics and colors.
++                                let (item_style, label_style, separator_style, highlight) = (
++                                    self.item_style.clone(),
++                                    self.label_style.clone(),
++                                    self.separator_style.clone(),
++                                    self.highlight,
++                                );
+                                 self.render_item(ix, item, options, window, cx)
+                                     .when(is_menu_item, |this| {
+                                         this.position_in_set(position, set_size)
+                                     })
++                                    .when_some(highlight, |this, (background, foreground)| {
++                                        this.highlight(background, foreground)
++                                    })
++                                    .when(matches!(item, PopupMenuItem::Label(_)), |this| {
++                                        this.when_some(label_style, |this, style| {
++                                            this.refine_style(&style)
++                                        })
++                                    })
++                                    .when(matches!(item, PopupMenuItem::Separator), |this| {
++                                        this.when_some(separator_style, |this, style| {
++                                            this.refine_style(&style)
++                                        })
++                                    })
++                                    .when(is_menu_item, |this| {
++                                        this.when_some(item_style, |this, style| {
++                                            this.refine_style(&style)
++                                        })
++                                    })
+                             }),
+                     ),
+             )
+--- a/src/menu/menu_item.rs
++++ b/src/menu/menu_item.rs
+@@ -1,6 +1,6 @@
+ use crate::{ActiveTheme, Disableable, StyledExt, h_flex};
+ use gpui::{
+-    AnyElement, App, Background, ClickEvent, ElementId, InteractiveElement, IntoElement,
++    AnyElement, App, Background, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement,
+     MouseButton, ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+     StyleRefinement, Styled, Window, accesskit::Toggled, prelude::FluentBuilder as _,
+ };
+@@ -20,6 +20,10 @@
+     danger: bool,
+     selected: bool,
+     checked: Option<bool>,
++    /// [dsh] Highlight (hover / keyboard-selected) colors set by the menu.
++    /// `None` uses the theme's `accent` / `accent_foreground`; a danger item
++    /// keeps its danger colors either way.
++    highlight: Option<(Background, Hsla)>,
+     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+     on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
+     children: SmallVec<[AnyElement; 2]>,
+@@ -39,6 +43,7 @@
+             danger: false,
+             selected: false,
+             checked: None,
++            highlight: None,
+             on_click: None,
+             on_hover: None,
+             children: SmallVec::new(),
+@@ -57,6 +62,12 @@
+         self
+     }
+ 
++    /// [dsh] Override the highlight (hover / selected) colors; see `highlight`.
++    pub(crate) fn highlight(mut self, background: Background, foreground: Hsla) -> Self {
++        self.highlight = Some((background, foreground));
++        self
++    }
++
+     /// Set whether the menu item is checked, for assistive technology, or
+     /// `None` for an item that is not an option. The check mark itself is
+     /// drawn by the menu.
+@@ -161,6 +172,10 @@
+             .when(!self.disabled, |this| {
+                 let (highlight_bg, highlight_fg): (Background, _) = if self.danger {
+                     (cx.theme().danger.opacity(0.12).into(), cx.theme().danger)
++                } else if let Some((background, foreground)) = self.highlight {
++                    // [dsh] Menu-set highlight colors; the theme's accent may
++                    // be unsuitable as a selection color for an application.
++                    (background, foreground)
+                 } else {
+                     (
+                         cx.theme().tokens.accent.into(),

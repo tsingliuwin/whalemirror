@@ -6,7 +6,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Disableable, checkbox::Checkbox};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::{Disableable, Side, checkbox::Checkbox};
 use gpui_component::switch::Switch;
 use gpui_component::{Icon, IconName, StyledExt, input::{Input, InputState}};
 
@@ -1210,108 +1211,59 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                         d.child(field("显示名称", Input::new(&app.edit_name_input).w_full()))
                     })
                     .child(field("API 地址", Input::new(&app.edit_base).w_full()))
-                    // API 协议（官方下拉：四协议，值存 wire 标识。适配器
-                    // 未实现的两项标「适配器在建」并在点击时如实拦截——
-                    // 不放假选项）
+                    // API 协议（官方 ProviderEditor 蓝本：四协议，值存 wire 标识。适配器
+                    // 未实现的两项标「适配器在建」并禁用——不放假选项）。触发器与
+                    // 菜单走官方 Button.dropdown_menu + PopupMenu（点外 / Esc /
+                    // 键盘导航归官方）；web 这里是原生 <select>，没有卡规格，
+                    // 外观沿用本仓既有的字段行（kit::MenuRow::Field）
                     .when(id != "deepseek", |d| {
-                        let t_proto = this.clone();
-                        let menu_open = app.edit_protocol_menu;
+                        let tk = theme::t();
                         let current = app.edit_protocol;
-                        let proto_field = div()
-                            .id("edit-protocol")
+                        let t_item = this.clone();
+                        let proto_field = Button::new("edit-protocol")
+                            .custom(kit::outlined(cx, tk.text, tk.border_l4))
                             .w_full()
                             .h(px(32.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
                             .px(px(10.0))
                             .rounded(px(8.0))
                             .border(px(0.5))
                             .border_color(tk.border_l4)
                             .bg(tk.layer1)
-                            .text_size(px(theme::FONT_ROW))
-                            .line_height(px(22.0))
-                            .text_color(tk.text)
                             .cursor_pointer()
-                            .hover(|s| s.bg(tk.hover))
-                            .on_click(move |_, _, cx| {
-                                t_proto.update(cx, |v, cx| {
-                                    v.edit_protocol_menu = !v.edit_protocol_menu;
-                                    cx.notify();
-                                });
-                            })
-                            .child(div().child(crate::protocol_label(current)))
                             .child(
                                 div()
-                                    .text_size(px(theme::FONT_CAPTION))
-                                    .text_color(tk.text_3)
-                                    .child(if menu_open { "▴" } else { "▾" }),
-                            );
-                        let mut proto_menu = div()
-                            .v_flex()
-                            .p(px(4.0))
-                            .rounded(px(12.0))
-                            .border(px(0.5))
-                            .border_color(tk.border_l3)
-                            .bg(tk.menu);
-                        let proto_menu = if menu_open {
-                            let entries: &[(&'static str, &'static str, bool)] = &[
-                                ("openai-completions", "OpenAI Chat Completions", true),
-                                ("openai-responses", "OpenAI Responses（适配器在建）", false),
-                                ("anthropic-messages", "Anthropic Messages", true),
-                                ("google-generative-ai", "Google Gemini（适配器在建）", false),
-                            ];
-                            let mut menu = div()
-                                .v_flex()
-                                .p(px(4.0))
-                                .rounded(px(12.0))
-                                .border(px(0.5))
-                                .border_color(tk.border_l3)
-                                .bg(tk.menu);
-                            for (wire, label, supported) in entries {
-                                let t_item = this.clone();
-                                let wire = *wire;
-                                let selected = current == wire;
-                                menu = menu.child(
-                                    div()
-                                        .id(SharedString::from(format!("proto-{wire}")))
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .px(px(10.0))
-                                        .py(px(6.0))
-                                        .rounded(px(8.0))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(tk.hover))
-                                        .on_click(move |_, _, cx| {
-                                            let wire = wire;
-                                            t_item.update(cx, |v, cx| {
-                                                v.edit_pick_protocol(wire, cx)
-                                            });
-                                        })
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .text_size(px(theme::FONT_ROW))
-                                                .line_height(px(22.0))
-                                                .text_color(if *supported { tk.text } else { tk.text_3 })
-                                                .child(*label),
-                                        )
-                                        .when(selected, |r| {
-                                            r.child(
-                                                Icon::new(IconName::Check)
-                                                    .size(px(16.0))
-                                                    .text_color(tk.text),
-                                            )
-                                        }),
-                                );
-                            }
-                            menu
-                        } else {
-                            div()
-                        };
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(theme::FONT_ROW))
+                                    .line_height(px(22.0))
+                                    .child(crate::protocol_label(current)),
+                            )
+                            .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.text_3))
+                            .dropdown_menu(move |menu, _, _| {
+                                let entries: &[(&'static str, &'static str, bool)] = &[
+                                    ("openai-completions", "OpenAI Chat Completions", true),
+                                    ("openai-responses", "OpenAI Responses（适配器在建）", false),
+                                    ("anthropic-messages", "Anthropic Messages", true),
+                                    ("google-generative-ai", "Google Gemini（适配器在建）", false),
+                                ];
+                                let mut menu = kit::MenuRow::Field.menu(menu).check_side(Side::Right);
+                                for (wire, label, supported) in entries {
+                                    let t_item = t_item.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(*label)
+                                            .checked(current == *wire)
+                                            .disabled(!supported)
+                                            .on_click(move |_, _, cx| {
+                                                t_item.update(cx, |v, cx| v.edit_pick_protocol(wire, cx));
+                                            }),
+                                    );
+                                }
+                                menu
+                            });
                         d.child(field("API 协议", proto_field))
-                          .when(menu_open, |d| d.child(proto_menu))
                     })
                     // 模型目录：头行（状态 + 获取可用模型）+ 行编辑池 + 添加钮
                     .child(
@@ -1585,52 +1537,61 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
     let entry = &PROVIDER_CATALOG[pick];
 
     // 提供方选择（web <select class="input selectInput">：240px、h32、r8、l2 描边、
-    // layer-1 底、14/22、右侧 12px chevron #81858C；点击就地展开选项列表）
-    let t_toggle = this.clone();
+    // layer-1 底、14/22、右侧 12px chevron #81858C）。触发器与选项列表走官方
+    // Button.dropdown_menu + PopupMenu；web 这里是原生 select，没有卡规格，沿用
+    // 本仓既有的下拉卡（kit::MenuRow::Hero 行 + 宽 240 / 最高 320）
+    let t_pick = this.clone();
     let entry_name = entry.name;
-    let dropdown_open = app.adopt_dropdown_open;
-    let chooser = div()
+    let chooser = Button::new("adopt-select")
+        .custom(kit::select_field(cx, tk.text, tk.border_l4))
         .w(px(240.0))
+        .h(px(32.0))
+        .pl(px(10.0))
+        .pr(px(12.0))
+        .rounded(px(8.0))
+        // web Input 原语（alpha.4）：0.5px，色阶 l2→l4
+        .border(px(0.5))
+        .border_color(tk.border_l4)
+        .bg(tk.layer1)
+        .cursor_pointer()
         .child(
             div()
-                .id("adopt-select")
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pr(px(30.0))
-                .pl(px(10.0))
-                .h(px(32.0))
-                .rounded(px(8.0))
-                // web Input 原语（alpha.4）：0.5px，色阶 l2→l4
-                .border(px(0.5))
-                .border_color(tk.border_l4)
-                .bg(tk.layer1)
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(px(theme::FONT_ROW))
                 .line_height(px(22.0))
-                .text_color(tk.text)
-                .cursor_pointer()
-                .hover(|s| s.border_color(tk.border_l3))
-                .on_click(move |_, _, cx| {
-                    t_toggle.update(cx, |v, cx| {
-                        // 只开不关：开着时点触发器的"关"由下拉壳的窗口级
-                        // mousedown 处理（先于本 click 到达），双路都动会
-                        // toggle 回弹
-                        if !v.adopt_dropdown_open {
-                            v.adopt_dropdown_open = true;
-                            cx.notify();
-                        }
-                    });
-                })
-                .child(entry_name)
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .absolute()
-                        .right(px(12.0))
-                        .size(px(12.0))
-                        .text_color(tk.caption),
-                ),
-        );
+                .child(entry_name),
+        )
+        .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.caption))
+        .dropdown_menu({
+            let candidates = candidates.clone();
+            move |menu, _, _| {
+                let mut menu = kit::menu_sized(
+                    kit::MenuRow::Hero.menu(menu).check_side(Side::Right),
+                    240.0,
+                    240.0,
+                    Some(320.0),
+                );
+                for idx in &candidates {
+                    let t_pick = t_pick.clone();
+                    let idx = *idx;
+                    menu = menu.item(
+                        PopupMenuItem::new(PROVIDER_CATALOG[idx].name)
+                            .checked(idx == pick)
+                            .on_click(move |_, _, cx| {
+                                t_pick.update(cx, |v, cx| {
+                                    v.adopt_pick = idx;
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            }
+        });
 
     div()
         .relative()
@@ -1704,103 +1665,6 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
                     }
                 })),
         )
-        .when(dropdown_open, |card| {
-            // 菜单画在卡根的最后 child：GPUI 前序绘制，后画的盖住先画的，
-            // 放触发器内会被下方字段透叠。top=pad14+label18+gap6+trigger32+2；left=16 对齐触发器。
-            let mut menu = div()
-                .id("adopt-menu")
-                .absolute()
-                .top(px(72.0))
-                .left(px(16.0))
-                .w(px(240.0))
-                .max_h(px(320.0))
-                .overflow_y_scroll()
-                .v_flex()
-                .p(px(4.0))
-                // web MenuDropdown 卡（alpha.4）：r20、border 撤掉、menu
-                // 底、描边重绑 l1 画进 elevation-prominent
-                .rounded(px(20.0))
-                .bg(tk.menu)
-                .shadow(theme::elevation_prominent());
-            for ci in &candidates {
-                let t = this.clone();
-                let idx = *ci;
-                let e = &PROVIDER_CATALOG[idx];
-                menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("adopt-pick-{idx}")))
-                        .w_full()
-                        .h(px(32.0))
-                        .flex()
-                        .items_center()
-                        .px(px(10.0))
-                        .rounded(px(6.0))
-                        .text_size(px(theme::FONT_ROW))
-                        .line_height(px(22.0))
-                        .text_color(tk.text)
-                        .map(|d| if idx == pick { d.bg(tk.hover) } else { d })
-                        .when(idx != pick, |d| d.hover(|s| s.bg(tk.hover)))
-                        .cursor_pointer()
-                        .on_click(move |_, _, cx| {
-                            let idx = idx;
-                            t.update(cx, |v, cx| {
-                                v.adopt_pick = idx;
-                                v.adopt_dropdown_open = false;
-                                cx.notify();
-                            });
-                        })
-                        .child(e.name),
-                );
-            }
-            // 点击外部关闭：定位壳捕获菜单 bounds，canvas（paint 阶段）注册
-            // 窗口级 mousedown——只认 Bubble 相，落点在菜单 bounds 外即收起
-            let menu_bounds = std::sync::Arc::new(std::sync::Mutex::new(None::<Bounds<Pixels>>));
-            let t_dismiss = this.clone();
-            let mut overlay = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .on_children_prepainted({
-                    let mb = menu_bounds.clone();
-                    move |children, _, _| {
-                        *mb.lock().unwrap() = children.first().cloned();
-                    }
-                })
-                .child(menu);
-            overlay = overlay.child(
-                // canvas 必须脱流：文档流里的 0 高子元素也会多出一条 gap
-                div().absolute().child(canvas(
-                    move |_, _, _| {},
-                    move |_, _, window, _| {
-                        let bounds = menu_bounds
-                            .lock()
-                            .unwrap()
-                            .clone()
-                            .unwrap_or_default();
-                        window.on_mouse_event(
-                            move |event: &MouseDownEvent,
-                                  phase: DispatchPhase,
-                                  _,
-                                  cx| {
-                                if phase == DispatchPhase::Bubble
-                                    && !bounds.contains(&event.position)
-                                {
-                                    t_dismiss.update(cx, |v, cx| {
-                                        if v.adopt_dropdown_open {
-                                            v.adopt_dropdown_open = false;
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            },
-                        );
-                    },
-                )),
-            );
-            card.child(overlay)
-        })
 }
 
 /// 「添加自定义提供方」卡（web CustomProviderCard：六字段 + 模型目录 + 创建）。

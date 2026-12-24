@@ -48,8 +48,9 @@ use gpui::*;
 use gpui_base::input::{Editor, EditorState};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::progress::ProgressCircle;
-use gpui_component::{WindowExt, Icon, IconName, Root, StyledExt, TitleBar};
+use gpui_component::{Disableable, WindowExt, Icon, IconName, Root, Sizable as _, Side, Size, StyledExt, TitleBar};
 use dsh_gpui::{
     ToolBlock, child_path, files_failure_line, order_entries,
 };
@@ -1939,9 +1940,6 @@ pub(crate) struct AppView {
     draft_session: Option<SessionId>,
     /// 被查看子会话的最近一次重放时刻（250ms 节流；子活动高频合并）。
     last_peek_refresh: Option<Instant>,
-    /// 侧栏列的窗口 bounds（与 SidebarView 共享的 Rc：root 的
-    /// on_children_prepainted 捕获首子元素，侧栏菜单锚定换算消费）
-    sb_col_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     /// 工作区重命名中的目标 id（弹出小对话框）
     renaming_workspace: Option<String>,
     /// 会话重命名中的目标 id（弹出小对话框；web Rows 菜单 rename）
@@ -2027,11 +2025,12 @@ pub(crate) struct AppView {
     /// 多会话运行态（侧栏状态点 + 事件路由判定；主 agent 计入）
     running_sessions: dsh_gpui::MultiSessionGate,
     renaming_session: Option<String>,
-    /// hero「选择工作区」菜单开合
+    /// hero「选择工作区」菜单开合（官方下拉受控态：输入卡在未选工作区时
+    /// 也是触发器，两处共用这一个布尔）
     hero_ws_menu: bool,
-    /// composer 模型菜单开合（模型牌点击弹出）
+    /// composer 模型菜单 / 权限预设菜单开合（官方下拉的受控态：除各自的
+    /// 触发器外，「/」命令菜单的 model / permission 两项也会打开它们）
     model_menu: bool,
-    /// 权限预设菜单开合（Workspace Write chip 下拉）
     permission_menu: bool,
     /// 完全权限风险确认模态开合（上游 RiskConfirmation 门）
     full_access_confirm: bool,
@@ -2072,7 +2071,6 @@ pub(crate) struct AppView {
     // 模型页添加/编辑卡状态（对齐 web ModelsSection 的 adding/declaring/editing）
     adding: AddingMode,
     adopt_pick: usize,
-    adopt_dropdown_open: bool,
     adopt_customized_open: bool,
     edit_customized_open: bool,
     editing_provider: Option<String>,
@@ -2107,9 +2105,8 @@ pub(crate) struct AppView {
     /// 编辑卡「显示名称」输入（web ProviderEditor displayName；回写
     /// CustomProvider.name，落盘 displayName 字段）。
     edit_name_input: Entity<InputState>,
-    /// 编辑卡 API 协议（wire 标识；下拉选择，菜单经 edit_protocol_menu）。
+    /// 编辑卡 API 协议（wire 标识；官方 dropdown_menu 选择，开合态归官方 Popover）。
     edit_protocol: &'static str,
-    edit_protocol_menu: bool,
     /// 挂起的 fallback 标题（session_id → 标题文本）：首条 user 消息
     /// **落盘后**由漏斗补写（官方日志形态：user/message 先行、session/title
     /// 引用其 seq；官方校验器 titleSources 要求非 user 源标题必须带更早的
@@ -2380,9 +2377,7 @@ impl AppView {
             )
         });
         // 侧栏 entity：交互态自有；数据快照经 refresh_sidebar 推送。
-        // sb_col_bounds 与 AppView 共享（root prepaint 捕获列 bounds）。
-        let sb_col_bounds = std::rc::Rc::new(std::cell::RefCell::new(None));
-        let sidebar = cx.new(|cx| SidebarView::new(this.clone(), search_input, sb_col_bounds.clone(), cx));
+        let sidebar = cx.new(|cx| SidebarView::new(this.clone(), search_input, cx));
         let mut view = Self {
             agent,
             recorder: deps.recorder,
@@ -2414,7 +2409,6 @@ impl AppView {
             peek_session: None,
             draft_session: None,
             last_peek_refresh: None,
-            sb_col_bounds,
             renaming_workspace: None,
             confirm_session_delete: None,
             image_viewer: dsh_gpui::ImageViewer::default(),
@@ -2449,7 +2443,6 @@ impl AppView {
         edit_name_input,
         pending_fallback_titles,
         edit_protocol: "openai-completions",
-        edit_protocol_menu: false,
         edit_model_rows: Vec::new(),
         edit_row_open: std::collections::HashSet::new(),
         todos: Vec::new(),
@@ -2478,7 +2471,6 @@ impl AppView {
             upload_notice: None,
             adding: AddingMode::None,
             adopt_pick: 0,
-            adopt_dropdown_open: false,
             adopt_customized_open: false,
             edit_customized_open: true,
             editing_provider: None,
@@ -3894,7 +3886,6 @@ impl AppView {
         self.selected_tool = None;
         self.selected_message = None;
         self.command_menu = false;
-        self.permission_menu = false;
         self.full_access_confirm = false;
         self.refresh_sidebar(cx);
         cx.notify();
@@ -4737,7 +4728,6 @@ impl AppView {
         self.selected_tool = None;
         self.selected_message = None;
         self.command_menu = false;
-        self.permission_menu = false;
         self.full_access_confirm = false;
         // 回放 + 折叠态/列表重置都在 ChatView 内完成（含虚拟列表 reset：
         // 条目整体换血，splice 会保留旧测高，scroll_to_reveal 按陈旧高度
@@ -6644,7 +6634,6 @@ impl AppView {
         self.edit_base
             .update(cx, |s, cx| s.set_value(p.base_url.clone(), window, cx));
         self.edit_protocol = protocol_wire(&p.protocol);
-        self.edit_protocol_menu = false;
         self.edit_model_rows = p
             .models
             .iter()
@@ -6716,19 +6705,17 @@ impl AppView {
         cx.notify();
     }
 
-    /// 编辑卡 API 协议下拉：选中 wire 标识。适配器未实现的协议如实拦截
-    /// （不放假选项——选了也连不通）。
+    /// 编辑卡 API 协议下拉：选中 wire 标识。适配器未实现的协议在菜单里是
+    /// 禁用行（不放假选项——选了也连不通）；这里再拦一道，防其它调用路径。
     fn edit_pick_protocol(&mut self, protocol: &'static str, cx: &mut Context<Self>) {
         if !protocol_supported(protocol) {
             self.pending_toasts.push(
                 "该协议适配器在建，当前可用：OpenAI Chat Completions、Anthropic Messages".into(),
             );
-            self.edit_protocol_menu = false;
             cx.notify();
             return;
         }
         self.edit_protocol = protocol;
-        self.edit_protocol_menu = false;
         cx.notify();
     }
 
@@ -6941,7 +6928,6 @@ impl AppView {
     /// preset 事件 + 变化的旋钮事件（沙箱档即时生效 fs 工具层，approval
     /// 为跨端互通），shell 节叙述随档位重建。
     fn switch_permission(&mut self, preset: &str, cx: &mut Context<Self>) {
-        self.permission_menu = false;
         if preset == self.permission_preset {
             cx.notify();
             return;
@@ -7054,7 +7040,6 @@ impl AppView {
             let label = format!("{}/{}", self.active_provider, self.desired_model);
             self.chat.update(cx, |c, _| c.route_label = label);
         }
-        self.model_menu = false;
         self.persist_settings();
         cx.notify();
     }
@@ -7290,12 +7275,11 @@ impl Render for AppView {
 
         let this = cx.entity();
         let drag_target = this.clone();
-        let sb_col_bounds = self.sb_col_bounds.clone();
 
         let mut root = div()
             .w_full()
             // 标题栏以下的剩余空间精确填充（basis 0）：此前用 h_full(100%)
-            // 当基尺寸再靠 shrink 扣除标题栏，列表内容超长时收缩失效，
+            // 当基尺寸再靠 shrink 扣除标题栏，列表内容过长时收缩失效，
             // 整个内容区下移 34px——底部设置被裁出窗口、中栏整体下移
             .flex_1()
             .min_h_0()
@@ -7303,10 +7287,6 @@ impl Render for AppView {
             .relative()
             .bg(theme::t().bg_base)
             .text_color(theme::t().text)
-            // 侧栏列 bounds（首子元素）每帧捕获：视图菜单锚定换算用
-            .on_children_prepainted(move |children, _, _| {
-                *sb_col_bounds.borrow_mut() = children.first().cloned();
-            })
             // Zed redistributable_columns 模式：拖拽期间 move 事件全窗捕获，
             // 指针越过 8px 把手也照常跟手（捕获阶段，一处分发）。
             .on_drag_move::<ColumnDrag>(move |ev, window, cx| {
@@ -9833,7 +9813,6 @@ impl AppView {
                             .mt(px(dsh_gpui::ui_metrics::HERO_WORKSPACE_ROW_MARGIN_TOP_PX))
                             .gap(px(dsh_gpui::ui_metrics::HERO_WORKSPACE_ROW_GAP_PX))
                             .child({
-                                let t = this.clone();
                                 let label = self
                                     .current_workspace
                                     .as_ref()
@@ -9841,11 +9820,24 @@ impl AppView {
                                     .map(|w| w.title.clone())
                                     .unwrap_or_else(|| "选择工作区".into());
                                 let menu_open = self.hero_ws_menu;
-                                div()
-                                    .id("hero-ws-pick")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(dsh_gpui::ui_metrics::HERO_WORKSPACE_GAP_PX))
+                                // 工作区 chip = 官方下拉的触发器。受控态（vendor 给
+                                // DropdownMenuPopover 开的 `open`）：web workspaceTrigger
+                                // ——未选工作区时输入卡本身也是触发器，两处共用
+                                // hero_ws_menu 一个布尔；菜单收起（选中 / Esc / 点外）
+                                // 经 on_open_change 回写
+                                let tk = theme::t();
+                                let t_toggle = this.clone();
+                                let t_add = this.clone();
+                                let workspaces: Vec<(String, String)> = self
+                                    .workspaces
+                                    .iter()
+                                    .map(|w| (w.id.clone(), w.title.clone()))
+                                    .collect();
+                                let selected_ws = self.current_workspace.clone();
+                                Button::new("hero-ws-pick")
+                                    .custom(kit::quiet(cx, tk.text))
+                                    // Small 档：内容间距 4px（上游 .workspace gap）
+                                    .with_size(Size::Small)
                                     .px(px(dsh_gpui::ui_metrics::HERO_WORKSPACE_PAD_X_PX))
                                     .h(px(dsh_gpui::ui_metrics::HERO_WORKSPACE_MIN_H_PX))
                                     // 上游 `.workspace`：`--dsw-radius-sm` = R8
@@ -9853,13 +9845,9 @@ impl AppView {
                                     // hover 同底色（aria-expanded 规则）
                                     .rounded(px(dsh_gpui::ui_metrics::HERO_WORKSPACE_RADIUS_PX))
                                     .max_w(px(dsh_gpui::ui_metrics::HERO_WORKSPACE_MAX_W_PX))
-                                    .map(|d| if menu_open { d.bg(theme::t().hover) } else { d })
+                                    .when(menu_open, |b| b.bg(tk.hover))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(theme::t().hover))
-                                    .on_click(move |_, _, cx| {
-                                        t.update(cx, |v, cx| { v.hero_ws_menu = !v.hero_ws_menu; cx.notify(); });
-                                    })
-                                    .child(Icon::new(IconName::FolderClosed).size(px(14.0)).text_color(theme::t().text))
+                                    .child(Icon::new(IconName::FolderClosed).size(px(14.0)).text_color(tk.text))
                                     .child(
                                         // 超宽省略号：上游 `.workspaceLabel` 的
                                         // nowrap + ellipsis（长工作区名不撑破行）
@@ -9871,10 +9859,79 @@ impl AppView {
                                             .text_size(px(theme::FONT_TAB))
                                             .line_height(px(theme::FONT_ROW_LEADING))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme::t().text)
                                             .child(label),
                                     )
-                                    .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(theme::t().caption))
+                                    .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.caption))
+                                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                                        let mut menu = kit::menu_sized(
+                                            kit::MenuRow::Hero.menu(menu).check_side(Side::Right),
+                                            220.0,
+                                            220.0,
+                                            None,
+                                        );
+                                        for (id, title) in &workspaces {
+                                            let (t_pick, id) = (t_toggle.clone(), id.clone());
+                                            menu = menu.item(
+                                                PopupMenuItem::new(title.clone())
+                                                    .icon(Icon::new(IconName::FolderClosed).size(px(14.0)).text_color(tk.text_2))
+                                                    .checked(selected_ws.as_deref() == Some(id.as_str()))
+                                                    .on_click(move |_, _, cx| {
+                                                        let id = id.clone();
+                                                        t_pick.update(cx, |v, cx| {
+                                                            v.current_workspace = Some(id);
+                                                            v.rebind_empty_session_to_workspace(cx);
+                                                            v.sync_fs_sandbox();
+                                                            cx.notify();
+                                                        });
+                                                    }),
+                                            );
+                                        }
+                                        // 分隔线只在有工作区列表时出现（web pinAdd）：
+                                        // 空列表时菜单里只剩「添加工作区」，不留孤线
+                                        if !workspaces.is_empty() {
+                                            menu = menu.separator();
+                                        }
+                                        menu.item(
+                                            PopupMenuItem::new("添加工作区")
+                                                .icon(Icon::new(IconName::Plus).size(px(14.0)).text_color(tk.text_2))
+                                                .on_click({
+                                                    let t_add = t_add.clone();
+                                                    move |_, window, cx| {
+                                                    // 异步目录拾取。不挂父窗：rfd set_parent
+                                                    // 会调 gpui Window 的 display_handle()，
+                                                    // 0.2.2 Windows 后端是 unimplemented!()，
+                                                    // 点击即崩；无主对话框在 Windows 上安全。
+                                                    let _ = window;
+                                                    let t = t_add.clone();
+                                                    let dialog = rfd::AsyncFileDialog::new();
+                                                    cx.spawn(async move |cx| {
+                                                        let picked = dialog.pick_folder().await;
+                                                        if let Some(folder) = picked {
+                                                            let p = folder.path().to_string_lossy().to_string();
+                                                            let _ = t.update(cx, |v, cx| {
+                                                                if !v.workspaces.iter().any(|w| w.path == p) {
+                                                                    v.create_workspace(p, cx);
+                                                                }
+                                                            });
+                                                        }
+                                                    })
+                                                    .detach();
+                                                }
+                                                }),
+                                        )
+                                    })
+                                    .open(menu_open)
+                                    .on_open_change({
+                                        let t = this.clone();
+                                        move |open, _, cx| {
+                                            t.update(cx, |v, cx| {
+                                                if v.hero_ws_menu != *open {
+                                                    v.hero_ws_menu = *open;
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    })
                             })
                             .child(agent_preset_label()),
                     )
@@ -9882,181 +9939,6 @@ impl AppView {
                         let c = self.composer_card(this, has_text, layout::composer_card_width(center_w), snap.running, snap.empty && self.current_workspace.is_none(), None, true, &[], cx);
                         c
                     })
-                    // 下拉面板挂在栈层级（输入卡之后渲染 → 绘制在其上，
-                    // 对齐 web .workspaceRow z-index:10 的效果）；遮罩提供
-                    // 点击外部关闭
-                    .when(self.hero_ws_menu, |stack| {
-                        let t_overlay = hero_this.clone();
-                        let mut menu = div()
-                            .id("hero-ws-menu")
-                            .absolute()
-                            // 不透明卡面：遮住后方元素的 hover/点击，鼠标在
-                            // 菜单上移动时不再波及下方的输入卡与 chip
-                            .occlude()
-                            .top(px(76.0))
-                            // 与 chip 左缘对齐（行内距 8）
-                            .left(px(dsh_gpui::ui_metrics::HERO_WORKSPACE_ROW_PAD_L_PX))
-                            .w(px(220.0))
-                            .v_flex()
-                            .p(px(4.0))
-                            // web MenuDropdown 卡（alpha.4）：r20、border 撤
-                            // 掉、menu 底、描边重绑 l1 画进 elevation-prominent
-                            .rounded(px(20.0))
-                            .bg(theme::t().menu)
-                            .shadow(theme::elevation_prominent());
-                        for w in &self.workspaces {
-                                let t = hero_this.clone();
-                                let id = w.id.clone();
-                                let title = w.title.clone();
-                                let selected = self.current_workspace.as_deref() == Some(id.as_str());
-                                menu = menu.child(
-                                    div()
-                                        .id(SharedString::from(format!("hero-ws-{id}")))
-                                        .h(px(32.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .px(px(10.0))
-                                        .rounded(px(6.0))
-                                        .cursor_pointer()
-                                        .map(|d| if selected { d.bg(theme::t().hover) } else { d })
-                                        .when(!selected, |d| d.hover(|s| s.bg(theme::t().hover)))
-                                        .on_click(move |_, _, cx| {
-                                            let id = id.clone();
-                                            t.update(cx, |v, cx| {
-                                                v.current_workspace = Some(id);
-                                                v.rebind_empty_session_to_workspace(cx);
-                                                v.sync_fs_sandbox();
-                                                v.hero_ws_menu = false;
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child(Icon::new(IconName::FolderClosed).size(px(14.0)).text_color(theme::t().text_2))
-                                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(theme::FONT_ROW)).line_height(px(22.0)).text_color(theme::t().text).child(title)),
-                                );
-                            }
-                            let t_add = hero_this.clone();
-                            // 分隔线只在有工作区列表时出现（web pinAdd）：
-                            // 空列表时菜单里只剩「添加工作区」，不留孤线
-                            if !self.workspaces.is_empty() {
-                                // web Menu .separator（alpha.4）：0.5px 发丝、l1
-                                menu = menu.child(div().my_1().h(px(0.5)).w_full().bg(theme::t().border_l1));
-                            }
-                            menu = menu
-                                .child(
-                                    div()
-                                        .id("hero-ws-add")
-                                        .h(px(32.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .px(px(10.0))
-                                        .rounded(px(6.0))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme::t().hover))
-                                        .on_click(move |_, window, cx| {
-                                            t_add.update(cx, |v, _cx| {
-                                                v.hero_ws_menu = false;
-                                            });
-                                            // 异步目录拾取。不挂父窗：rfd set_parent
-                                            // 会调 gpui Window 的 display_handle()，
-                                            // 0.2.2 Windows 后端是 unimplemented!()，
-                                            // 点击即崩；无主对话框在 Windows 上安全。
-                                            let _ = window;
-                                            let t = t_add.clone();
-                                            let dialog = rfd::AsyncFileDialog::new();
-                                            cx.spawn(async move |cx| {
-                                                let picked = dialog.pick_folder().await;
-                                                if let Some(folder) = picked {
-                                                    let p = folder.path().to_string_lossy().to_string();
-                                                    let _ = t.update(cx, |v, cx| {
-                                                        if !v.workspaces.iter().any(|w| w.path == p) {
-                                                            v.create_workspace(p, cx);
-                                                        }
-                                                    });
-                                                }
-                                            })
-                                            .detach();
-                                        })
-                                        .child(Icon::new(IconName::Plus).size(px(14.0)).text_color(theme::t().text_2))
-                                        .child(div().text_size(px(theme::FONT_ROW)).line_height(px(22.0)).text_color(theme::t().text).child("添加工作区")),
-                                );
-                        // 点击外部关闭分两层：栈内遮罩只盖中栏这一列；侧栏、
-                        // 空白边距等点不到它，另经 canvas（paint 阶段）注册
-                        // 窗口级 mousedown——落点在菜单 bounds 外即收起。
-                        // 只认 Bubble 相：窗口级监听在元素 handler 之后到，
-                        // chip 的 toggle 先翻成 false，这里 if 守卫后不回弹。
-                        let menu_bounds = Arc::new(std::sync::Mutex::new(None::<Bounds<Pixels>>));
-                        let t_dismiss = hero_this.clone();
-                        stack
-                            .child(
-                                div()
-                                    .id("hero-ws-overlay")
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left_0()
-                                    .right_0()
-                                    .on_click(move |_, _, cx| {
-                                        t_overlay.update(cx, |v, cx| {
-                                            v.hero_ws_menu = false;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                // 铺满栈的定位壳：taffy 绝对定位以直接父容器为
-                                // 基准，菜单的 top/left 原本锚在栈上——包装层
-                                // 若走文档流会另起 0×0 盒把菜单拽到输入卡下方
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left_0()
-                                    .right_0()
-                                    .on_children_prepainted({
-                                        let mb = menu_bounds.clone();
-                                        move |children, _, _| {
-                                            *mb.lock().unwrap() = children.first().cloned();
-                                        }
-                                    })
-                                    .child(menu),
-                            )
-                            .child(
-                                // canvas 必须脱流：栈是 gap_3 的 v_flex，文档流里
-                                // 的 0 高子元素也会多出一条 gap，面板一开整栈
-                                // 增高、垂直居中后内容上移
-                                div()
-                                    .absolute()
-                                    .child(canvas(
-                                        move |_, _, _| {},
-                                        move |_, _, window, _| {
-                                            let bounds = menu_bounds
-                                                .lock()
-                                                .unwrap()
-                                                .clone()
-                                                .unwrap_or_default();
-                                            window.on_mouse_event(
-                                                move |event: &MouseDownEvent,
-                                                      phase: DispatchPhase,
-                                                      _,
-                                                      cx| {
-                                                    if phase == DispatchPhase::Bubble
-                                                        && !bounds.contains(&event.position)
-                                                    {
-                                                        t_dismiss.update(cx, |v, cx| {
-                                                            if v.hero_ws_menu {
-                                                                v.hero_ws_menu = false;
-                                                                cx.notify();
-                                                            }
-                                                        });
-                                                    }
-                                                },
-                                            );
-                                        },
-                                    )),
-                            )
-                    }),
             )
     }
 
@@ -10186,11 +10068,13 @@ impl AppView {
                             }),
                             "model" => t_row.update(cx, |v, cx| {
                                 v.command_menu = false;
+                                v.permission_menu = false;
                                 v.model_menu = true;
                                 cx.notify();
                             }),
                             "permission" => t_row.update(cx, |v, cx| {
                                 v.command_menu = false;
+                                v.model_menu = false;
                                 v.permission_menu = true;
                                 cx.notify();
                             }),
@@ -10589,7 +10473,6 @@ impl AppView {
         // 会话的 runtime）；运行态按钮跟被查看会话（chat.running 由按属主
         // 路由的事件驱动）。偏差：模型菜单/权限钮改动只落主 agent 配置，
         // runtime 的选项是 spawn 时快照
-        let t_model_menu = this.clone();
         // 上游 `.input { min-height: 36px }` / `.hero .input { min-height: 52px }`
         let input_min_h = if hero {
             dsh_gpui::ui_metrics::COMPOSER_HERO_INPUT_MIN_H_PX
@@ -10597,104 +10480,6 @@ impl AppView {
             dsh_gpui::ui_metrics::COMPOSER_INPUT_MIN_H_PX
         };
 
-        // 模型菜单（模型牌弹出）：各提供方分组 + 模型行，当前项带勾
-        let mut model_menu_el: Option<AnyElement> = None;
-        if self.model_menu {
-            let mut menu = div()
-                .id("model-menu")
-                .absolute()
-                .right(px(8.0))
-                .bottom(px(56.0))
-                .w(px(260.0))
-                .max_h(px(320.0))
-                .overflow_y_scroll()
-                .occlude()
-                .v_flex()
-                .p(px(4.0))
-                // web ModelSelect 弹出卡（alpha.4）：r20、border 撤掉、描边
-                // 重绑 l1 画进 elevation-prominent
-                .rounded(px(20.0))
-                .bg(theme::t().menu)
-                .shadow(theme::elevation_prominent());
-            for p in &self.settings.providers {
-                if p.models.is_empty() { continue; }
-                menu = menu.child(
-                    div()
-                        .px(px(10.0))
-                        .py_1()
-                        .text_size(px(12.0))
-                        .line_height(px(16.0))
-                        .text_color(theme::t().text_3)
-                        .child(p.name.clone()),
-                );
-                for m in &p.models {
-                    let selected = self.active_provider == p.id && self.desired_model == m.id;
-                    let t = this.clone();
-                    let pid = p.id.clone();
-                    let mid = m.id.clone();
-                    menu = menu.child(
-                        menu_item_base(SharedString::from(format!("model-{}-{}", p.id, m.id)))
-                            .text_color(theme::t().text)
-                            .on_click(move |_, _, cx| {
-                                t.update(cx, |v, cx| v.switch_model(pid.clone(), mid.clone(), cx));
-                            })
-                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(m.id.clone()))
-                            .when(selected, |d| {
-                                d.child(Icon::new(IconName::Check).size(px(16.0)).text_color(theme::t().text))
-                            }),
-                    );
-                }
-            }
-            // 点击外部关闭（同 hero-ws 菜单模式）：定位壳捕获菜单 bounds，
-            // canvas 在 paint 阶段注册窗口级 mousedown——只认 Bubble 相，
-            // 落点在菜单 bounds 外即收起
-            let menu_bounds = Arc::new(std::sync::Mutex::new(None::<Bounds<Pixels>>));
-            let t_dismiss = this.clone();
-            let mut overlay = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .on_children_prepainted({
-                    let mb = menu_bounds.clone();
-                    move |children, _, _| {
-                        *mb.lock().unwrap() = children.first().cloned();
-                    }
-                })
-                .child(menu);
-            overlay = overlay.child(
-                // canvas 必须脱流：文档流里的 0 高子元素也会多出一条 gap
-                div().absolute().child(canvas(
-                    move |_, _, _| {},
-                    move |_, _, window, _| {
-                        let bounds = menu_bounds
-                            .lock()
-                            .unwrap()
-                            .clone()
-                            .unwrap_or_default();
-                        window.on_mouse_event(
-                            move |event: &MouseDownEvent,
-                                  phase: DispatchPhase,
-                                  _,
-                                  cx| {
-                                if phase == DispatchPhase::Bubble
-                                    && !bounds.contains(&event.position)
-                                {
-                                    t_dismiss.update(cx, |v, cx| {
-                                        if v.model_menu {
-                                            v.model_menu = false;
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            },
-                        );
-                    },
-                )),
-            );
-            model_menu_el = Some(overlay.into_any_element());
-        }
         // 命令菜单（上游 input.commands）：加号或 '/' 前缀打开
         let mut command_menu_el: Option<AnyElement> = None;
         if !locked && (self.command_menu || slash_query.is_some()) {
@@ -10744,61 +10529,6 @@ impl AppView {
             }
             file_mention_el = Some(menu.into_any_element());
         }
-        // 权限预设菜单（上游 PermissionSelect 的 Menu）：三行 + 当前勾选；
-        // 完全权限行走风险确认门
-        let mut permission_menu_el: Option<AnyElement> = None;
-        if self.permission_menu {
-            let mut menu = div()
-                .id("permission-menu")
-                .absolute()
-                .left(px(96.0))
-                .bottom(px(56.0))
-                .w(px(204.0))
-                .occlude()
-                .v_flex()
-                .p(px(4.0))
-                .rounded(px(20.0))
-                .bg(theme::t().menu)
-                .shadow(theme::elevation_prominent());
-            for (key, label, _, _) in PERMISSION_PRESETS {
-                let selected = *key == self.permission_preset;
-                let t_pick = this.clone();
-                let key_s = (*key).to_string();
-                menu = menu.child(
-                    menu_item_base(SharedString::from(format!("perm-{}", key)))
-                        .text_color(theme::t().text)
-                        .on_click(move |_, _, cx| {
-                            t_pick.update(cx, |v, cx| {
-                                v.permission_menu = false;
-                                if key_s == "danger-full-access"
-                                    && v.permission_preset != "danger-full-access"
-                                {
-                                    // 上游 RiskConfirmation：完全权限需显式确认
-                                    v.full_access_confirm = true;
-                                } else {
-                                    v.switch_permission(&key_s, cx);
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .child(
-                            svg()
-                                .path(permission_glyph(key))
-                                .size(px(16.0))
-                                .text_color(theme::t().text_3),
-                        )
-                        .child(div().flex_1().child((*label).to_string()))
-                        .when(selected, |d| {
-                            d.child(
-                                Icon::new(IconName::Check)
-                                    .size(px(16.0))
-                                    .text_color(theme::t().text),
-                            )
-                        }),
-                );
-            }
-            permission_menu_el = Some(menu.into_any_element());
-        }
 
         let left = div()
             .flex()
@@ -10815,7 +10545,6 @@ impl AppView {
                     }
                     let _ = t_cmd.update(cx, |v, cx| {
                         v.command_menu = !v.command_menu;
-                        v.model_menu = false;
                         cx.notify();
                     });
                 })
@@ -10832,84 +10561,177 @@ impl AppView {
                 d
             })
             .child({
-                // 上游 PermissionSelect trigger:当前档位盾标 + 预设名 +
-                // chevron,点击开预设菜单(locked 态无效)
-                let t_perm = this.downgrade();
-                div()
-                    .id("composer-mode")
-                    .flex()
-                    .items_center()
-                    .gap_1()
+                // 上游 PermissionSelect trigger：当前档位图标 + 预设名 + chevron。
+                // 官方 Button.dropdown_menu——web Menu `side="top"`：菜单开在
+                // 触发器上方、左缘对齐、间距 4px。locked 态禁用（web
+                // `disabled={locked}`）：禁用的官方下拉仍会被 mouse down 撑开，
+                // 所以锁定时根本不挂下拉
+                let tk = theme::t();
+                let t_pick = this.clone();
+                let preset = self.permission_preset.clone();
+                let mode_btn = Button::new("composer-mode")
+                    .custom(kit::quiet(cx, tk.text_2))
+                    // Small 档：内容间距 4px（web .trigger gap）
+                    .with_size(Size::Small)
                     .h(px(28.0))
                     .px_2()
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::t().hover))
-                    .on_click(move |_, _, cx| {
-                        if locked {
-                            return;
-                        }
-                        let _ = t_perm.update(cx, |v, cx| {
-                            v.permission_menu = !v.permission_menu;
-                            v.model_menu = false;
-                            v.command_menu = false;
-                            cx.notify();
-                        });
-                    })
                     .child(
                         svg()
                             .path(permission_glyph(&self.permission_preset))
                             .size(px(14.0))
-                            .text_color(theme::t().text_2),
+                            .text_color(tk.text_2),
                     )
                     .child(
                         div()
                             .text_size(px(theme::FONT_TAB))
                             .line_height(px(20.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::t().text_2)
                             .child(preset_label(&self.permission_preset).to_string()),
                     )
-                    .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(theme::t().caption))
+                    .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.caption));
+                if locked {
+                    mode_btn.disabled(true).into_any_element()
+                } else {
+                    let permission_open = self.permission_menu;
+                    mode_btn
+                        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                            let mut menu = kit::menu_sized(
+                                kit::MenuRow::Standard.menu(menu).check_side(Side::Right),
+                                144.0,
+                                360.0,
+                                None,
+                            );
+                            for (key, label, _, _) in PERMISSION_PRESETS {
+                                let t_pick = t_pick.clone();
+                                let key_s = (*key).to_string();
+                                menu = menu.item(
+                                    PopupMenuItem::new(*label)
+                                        .icon(
+                                            Icon::default()
+                                                .path(permission_glyph(key))
+                                                .size(px(16.0))
+                                                .text_color(tk.text_3),
+                                        )
+                                        .checked(*key == preset)
+                                        .on_click(move |_, _, cx| {
+                                            t_pick.update(cx, |v, cx| {
+                                                // 上游 RiskConfirmation：完全权限需显式确认
+                                                if key_s == "danger-full-access"
+                                                    && v.permission_preset != "danger-full-access"
+                                                {
+                                                    v.full_access_confirm = true;
+                                                } else {
+                                                    v.switch_permission(&key_s, cx);
+                                                }
+                                                cx.notify();
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        })
+                        // 受控开合：菜单收起（选中 / Esc / 点外）回写 permission_menu
+                        .open(permission_open)
+                        .on_open_change({
+                            let t = this.clone();
+                            move |open, _, cx| {
+                                t.update(cx, |v, cx| {
+                                    if v.permission_menu != *open {
+                                        v.permission_menu = *open;
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        })
+                        .into_any_element()
+                }
             });
 
         let mut right = div()
             .flex()
             .items_center()
             .gap_3()
-            .child(
-                div()
-                    .id("composer-model")
-                    .flex()
-                    .items_center()
-                    .gap_1()
+            .child({
+                // 模型牌 = 官方下拉。web ModelSelect `.menu`：
+                // `position-area: top span-left`——菜单开在触发器上方、右缘对齐
+                // 触发器右缘，间距 8px
+                let t_switch = this.clone();
+                let model_open = self.model_menu;
+                Button::new("composer-model")
+                    .custom(kit::quiet(cx, theme::t().text_2))
+                    .with_size(Size::Small)
                     .h(px(28.0))
                     .px_2()
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::t().hover))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        t_model_menu.update(cx, |v, cx| {
-                            // 只开不关：开着时点模型牌由菜单壳的窗口级
-                            // mousedown（down 相先到）关闭，这里再 toggle
-                            // 会回弹
-                            if !v.model_menu {
-                                v.model_menu = true;
-                                cx.notify();
-                            }
-                        });
-                    })
                     .child(
                         div()
                             .text_size(px(theme::FONT_TAB))
                             .line_height(px(20.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::t().text_2)
                             .child(self.desired_model.clone()),
                     )
-                    .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(theme::t().caption)),
-            );
+                    .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(theme::t().caption))
+                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| {
+                        // 各提供方分组 + 模型行，当前项带勾（打开时读一次当前配置）
+                        let groups: Vec<(String, String, Vec<String>)> = t_switch.read_with(cx, |v, _| {
+                            v.settings
+                                .providers
+                                .iter()
+                                .filter(|p| !p.models.is_empty())
+                                .map(|p| {
+                                    (
+                                        p.id.clone(),
+                                        p.name.clone(),
+                                        p.models.iter().map(|m| m.id.clone()).collect(),
+                                    )
+                                })
+                                .collect()
+                        });
+                        let (active, desired) =
+                            t_switch.read_with(cx, |v, _| (v.active_provider.clone(), v.desired_model.clone()));
+                        let mut menu = kit::menu_sized(
+                            kit::MenuRow::Model.menu(menu).check_side(Side::Right),
+                            240.0,
+                            420.0,
+                            Some(360.0),
+                        );
+                        for (pid, pname, models) in groups {
+                            menu = menu.label(pname);
+                            for mid in models {
+                                let (t_switch, pid, mid) =
+                                    (t_switch.clone(), pid.clone(), mid.clone());
+                                menu = menu.item(
+                                    PopupMenuItem::new(mid.clone())
+                                        .checked(active == pid && desired == mid)
+                                        .on_click(move |_, _, cx| {
+                                            t_switch.update(cx, |v, cx| {
+                                                v.switch_model(pid.clone(), mid.clone(), cx);
+                                            });
+                                        }),
+                                );
+                            }
+                        }
+                        menu
+                    })
+                    // 受控开合：菜单收起（选中 / Esc / 点外）回写 model_menu
+                    .open(model_open)
+                    .on_open_change({
+                        let t = this.clone();
+                        move |open, _, cx| {
+                            t.update(cx, |v, cx| {
+                                if v.model_menu != *open {
+                                    v.model_menu = *open;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    // web margin-bottom 8px（官方默认 4px）
+                    .offset(px(8.0))
+            });
 
         // 上游 InputBar primary：运行中且空稿才变停止钮（对准被查看会话的
         // agent——#5 下视图可能看的是 runtime，不能错杀主槽）；运行中且有
@@ -11050,10 +10872,8 @@ impl AppView {
                     .child(left)
                     .child(right),
             )
-            .children(model_menu_el)
             .children(command_menu_el)
             .children(file_mention_el)
-            .children(permission_menu_el)
     }
 
     /// 右侧详情面板（DetailsPanel）。
@@ -11660,63 +11480,6 @@ fn session_is_blank(session: &Session) -> bool {
         .any(|e| matches!(e.event, SessionEvent::TurnStart { .. }))
 }
 
-/// 点击事件在窗口坐标系里的纵锚点：鼠标取落点、键盘取元素底缘。
-/// 行菜单定位存它再换算列内 top，免疫列表滚动与行高估算误差。
-fn click_anchor_y(click: &ClickEvent) -> f32 {
-    match click {
-        ClickEvent::Mouse(m) => f32::from(m.up.position.y),
-        ClickEvent::Keyboard(k) => f32::from(k.bounds.origin.y + k.bounds.size.height),
-        // 触屏点击（本应用无触屏交互面）：取落点，语义同鼠标
-        ClickEvent::Touch(t) => f32::from(t.position.y),
-    }
-}
-
-fn sb_menu_label(text: &'static str) -> Div {
-    // 菜单小节标题：与条目同一横向内距（上游 label 与 item 左缘对齐）
-    div()
-        .px(px(dsh_gpui::ui_metrics::MENU_ITEM_PAD_X_PX))
-        .py_1()
-        .text_size(px(12.0))
-        .line_height(px(16.0))
-        .text_color(theme::t().text_3)
-        .child(text)
-}
-
-/// 视图菜单分隔线（web .separator：h1、margin 4px 2px、l1 发丝线）。
-fn sb_menu_divider() -> Div {
-    // web Menu .separator（alpha.4）：0.5px 发丝、l1
-div().my_1().mx_0p5().h(px(0.5)).bg(theme::t().border_l1)
-}
-
-/// 视图菜单可勾选行（web Menu .item dense：min 34、r10；选中无底色，
-/// 尾部勾与正文同色——勾是标记不是高亮）。
-fn sb_menu_check_row(
-    id: &'static str,
-    label: &'static str,
-    selected: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    // 与 .menuItem 同几何（上游 dense item 只在高度上略紧凑，圆角/内距同规）
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .px(px(dsh_gpui::ui_metrics::MENU_ITEM_PAD_X_PX))
-        .py(px(dsh_gpui::ui_metrics::MENU_ITEM_PAD_Y_PX))
-        .rounded(px(dsh_gpui::ui_metrics::MENU_ITEM_RADIUS_PX))
-        .text_size(px(dsh_gpui::ui_metrics::MENU_ITEM_FONT_PX))
-        .line_height(px(20.0))
-        .text_color(theme::t().text)
-        .hover(|s| s.bg(theme::t().hover))
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(div().flex_1().child(label))
-        .when(selected, |d| {
-            d.child(Icon::new(IconName::Check).size(px(16.0)).text_color(theme::t().text))
-        })
-}
-
-/// 行菜单条目（web Menu entry：h32、hover 浅底、危险项红色）。
 /// 简易胶囊按钮（重命名对话框用）——官方 `Button`，几何与色值钉 web 标尺。
 fn action_btn_lite(
     id: &'static str,
@@ -11745,31 +11508,6 @@ fn action_btn_lite(
         .when(!primary, |b| b.border(px(0.5)).border_color(tk.border_l3))
         .on_click(on_click)
         .child(kit::label(label, theme::FONT_ROW, 22.0))
-}
-
-/// 行菜单条目（web Menu .item：h34、r10、hover 浅底、危险项红色）。
-fn sb_menu_row(
-    id: &'static str,
-    label: &'static str,
-    danger: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    // 上游 ui-dockkit .menuItem：padding 4px 7px、R12、字号 13-1=12、
-    // 行高 20（自然高 28）；曾用 H34 + padding 10 + R10（R10 不在标尺上）。
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .px(px(dsh_gpui::ui_metrics::MENU_ITEM_PAD_X_PX))
-        .py(px(dsh_gpui::ui_metrics::MENU_ITEM_PAD_Y_PX))
-        .rounded(px(dsh_gpui::ui_metrics::MENU_ITEM_RADIUS_PX))
-        .text_size(px(dsh_gpui::ui_metrics::MENU_ITEM_FONT_PX))
-        .line_height(px(20.0))
-        .text_color(if danger { theme::t().error } else { theme::t().text })
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::t().hover))
-        .on_click(on_click)
-        .child(label)
 }
 
 // --- 启动 --------------------------------------------------------------------

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::{
     Anchor, AnyElement, App, Context, DismissEvent, Element, ElementId, Entity, FocusHandle,
     Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
-    RenderOnce, SharedString, Styled, Window, prelude::FluentBuilder,
+    Pixels, RenderOnce, SharedString, Styled, Window, prelude::FluentBuilder,
 };
 
 use crate::{Selectable, button::Button, menu::PopupMenu, popover::Popover};
@@ -39,6 +39,11 @@ pub struct DropdownMenuPopover<T: Selectable + IntoElement + 'static> {
     trigger: T,
     builder: Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
     on_open_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+    // [dsh] Pass-through of the underlying `Popover`'s controlled `open` and
+    // `offset`, for a menu a second control also opens (a card standing in for
+    // its chip) and for a design's trigger-to-menu gap other than the default.
+    open: Option<bool>,
+    offset: Option<Pixels>,
 }
 
 impl<T> DropdownMenuPopover<T>
@@ -57,12 +62,30 @@ where
             trigger,
             builder: Rc::new(builder),
             on_open_change: None,
+            // [dsh] Uncontrolled and the default gap unless set.
+            open: None,
+            offset: None,
         }
     }
 
     /// Set the anchor corner for the dropdown menu popover.
     pub fn anchor(mut self, anchor: impl Into<Anchor>) -> Self {
         self.anchor = anchor.into();
+        self
+    }
+
+    /// [dsh] Control the open state, as `Popover::open` does: the trigger still
+    /// toggles it through `on_open_change`, which the caller handles to keep
+    /// its state in step.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    /// [dsh] Set the gap between the trigger and the menu along the anchor's
+    /// outward direction, as `Popover::offset` does (default: a quarter rem).
+    pub fn offset(mut self, offset: impl Into<Pixels>) -> Self {
+        self.offset = Some(offset.into());
         self
     }
 
@@ -114,6 +137,9 @@ where
             .overlay_closable(false)
             .trigger(self.trigger)
             .anchor(self.anchor)
+            // [dsh] Controlled open state and trigger-to-menu gap, when set.
+            .when_some(self.open, |this, open| this.open(open))
+            .when_some(self.offset, |this, offset| this.offset(offset))
             .when_some(self.on_open_change, |this, callback| {
                 this.on_open_change(move |open, window, cx| callback(open, window, cx))
             })

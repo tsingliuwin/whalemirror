@@ -13,6 +13,7 @@
     src/text/{mod,node,style}.rs
   gpui-component-1.1.0/
     src/text/mod.rs
+    src/menu/{dropdown_menu,menu_item,popup_menu}.rs
   gpui-base-1.1.0.patch    # 基线 → vendor 的完整补丁（a/ b/ 相对 crate 根）
   gpui-component-1.1.0.patch
   attic/                    # 旧版本的基线与补丁（0.9.0 / 0.9.1），只作考古
@@ -83,6 +84,18 @@ fuzz 落位必做三项核对（fuzz 3 会把上下文行贴到别的分支上�
   次级色 marker、strong 600、标题边距/字重/行高、`hr`、`blockquote`、表格几何
   （无竖线、首末列贴边、单元格 10×16）、代码块 R16 与复制钮。
 - `gpui-component/src/text/mod.rs`：把上述 style 定制接到组件的 markdown 渲染。
+- `gpui-component/src/menu/{popup_menu,menu_item,dropdown_menu}.rs`：菜单外观
+  覆盖位（2026-12-24，#147 菜单迁移）。官方 `PopupMenu` 把行几何（26px 行高 /
+  8px 内距 / 14px 字）、卡 chrome（`popover_style`）、高亮配色（主题 `accent`——
+  本仓 accent 是行内代码底色，亮色下近白）写死，应用层对不齐 web 标尺。补丁开
+  五个只读样式位，均在官方内置样式**之后**落下（后者胜出）：
+  `item_style` / `label_style` / `separator_style` / `container_style`（`StyleRefinement`）
+  与 `highlight(bg, fg)`（危险项仍走官方 danger 配色）；设了 `item_style` 就不再套
+  内置的固定行高（应用自带 `min_h`，与 web `min-height` 同义）。
+  `DropdownMenuPopover` 另加 `open(bool)`（受控开合，透传 `Popover::open`）与
+  `offset`（触发器到菜单的间距，默认 0.25rem）——hero 工作区菜单由 chip 与输入卡
+  两处共同打开、模型菜单间距 8px，官方非受控下拉盖不住。全部经
+  `crates/dsh-gpui/src/kit.rs` 的 `MenuRow` 使用，业务代码不直接拼样式位。
 
 **B. 本地专用扩展点**（上游无对应接口，长期保留）
 

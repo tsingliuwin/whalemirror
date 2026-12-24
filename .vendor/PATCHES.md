@@ -14,6 +14,7 @@
   gpui-component-1.1.0/
     src/text/mod.rs
     src/menu/{dropdown_menu,menu_item,popup_menu}.rs
+    src/dialog/dialog.rs
   gpui-base-1.1.0.patch    # 基线 → vendor 的完整补丁（a/ b/ 相对 crate 根）
   gpui-component-1.1.0.patch
   attic/                    # 旧版本的基线与补丁（0.9.0 / 0.9.1），只作考古
@@ -96,6 +97,12 @@ fuzz 落位必做三项核对（fuzz 3 会把上下文行贴到别的分支上�
   `offset`（触发器到菜单的间距，默认 0.25rem）——hero 工作区菜单由 chip 与输入卡
   两处共同打开、模型菜单间距 8px，官方非受控下拉盖不住。全部经
   `crates/dsh-gpui/src/kit.rs` 的 `MenuRow` 使用，业务代码不直接拼样式位。
+- `gpui-component/src/dialog/dialog.rs`：`Dialog::accessible_title(title)`（2026-12-24，
+  #148 模态迁移）。官方只经 `.title(..)` 给对话框无障碍名称，且 `.title` 会连带
+  渲染写死的标题行（16px / 600 / 行高 1.25、无上下内距）；本仓按 web Modal
+  自己画头行（22/24/12 内距、16/24/500、警示图标、28px 关闭钮），补丁把「无障碍
+  名称」与「官方标题行」解耦。卡的其余外观（底色 / 圆角 / 投影 / 宽度 / 内距）
+  实例样式本就能盖，不需要补丁。经 `kit::modal` 使用。
 
 **B. 本地专用扩展点**（上游无对应接口，长期保留）
 

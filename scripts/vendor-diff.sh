@@ -49,4 +49,5 @@ gen gpui-component "$COMP_VER" \
   src/text/mod.rs \
   src/menu/dropdown_menu.rs \
   src/menu/popup_menu.rs \
-  src/menu/menu_item.rs
+  src/menu/menu_item.rs \
+  src/dialog/dialog.rs

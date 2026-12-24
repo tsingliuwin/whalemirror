@@ -1,5 +1,5 @@
 //! 设置面板 —— 1:1 对齐 web `ui-settings-general/SettingsRoot`：
-//! 遮罩 + 800px r24 面板（188px 左导航 + 54px 头 + 滚动内容区）。
+//! 官方 Dialog 模态层里的 824px R28 面板（212px 左导航 + 54px 头 + 滚动内容区）。
 //! 页：通用设置（外观/语言/Enter 行为）、模型（DeepSeek key + 模型）、
 //! 插件 / Agent 预设（空态占位，agent 层尚未接入这两个系统）。
 
@@ -15,8 +15,14 @@ use crate::kit;
 use crate::{AppView, AppearanceMode, AddingMode, EditModelRow, EnterBehavior, FetchTarget, SettingsTab, TranscriptView, PROVIDER_CATALOG, valid_route_id};
 use crate::theme;
 
-/// 设置弹层（挂在根视图最上层）。
-pub(crate) fn render_settings(app: &AppView, this: Entity<AppView>, window: &mut Window, cx: &mut App) -> Div {
+/// 设置面板本体。模态层（遮罩、Esc、点遮罩关闭、焦点圈定）由官方 Dialog 承担，
+/// 见 main.rs 的 `ModalKind::Settings`；高度按视口取（切分节时面板不随内容抖动）。
+pub(crate) fn settings_panel(
+    app: &AppView,
+    this: &Entity<AppView>,
+    viewport_h: f32,
+    cx: &App,
+) -> Div {
     let tk = theme::t();
     let t_close = this.clone();
 
@@ -32,7 +38,8 @@ pub(crate) fn render_settings(app: &AppView, this: Entity<AppView>, window: &mut
     use dsh_gpui::ui_metrics as sm;
     let tk_nav = tk;
     let nav = div()
-        .w(px(188.0))
+        // 上游 `.panel` 网格首列 212px（曾为 188）
+        .w(px(212.0))
         .flex_none()
         .v_flex()
         .pt(px(sm::SETTINGS_NAV_PAD_TOP_PX))
@@ -129,7 +136,7 @@ pub(crate) fn render_settings(app: &AppView, this: Entity<AppView>, window: &mut
     // 内容区（web .options：pad(0,24,24,24)、滚动）
     let content = match app.settings_tab {
         SettingsTab::General => general_page(app, &this, cx),
-        SettingsTab::Models => models_page(app, &this, window, cx),
+        SettingsTab::Models => models_page(app, this, cx),
         SettingsTab::Plugins => plugins_page(app, &this),
         SettingsTab::Presets => presets_page(app, &this),
     };
@@ -143,138 +150,51 @@ pub(crate) fn render_settings(app: &AppView, this: Entity<AppView>, window: &mut
         .pb_6()
         .child(content);
 
-    let confirm = app.confirm_delete.clone();
-    let panel = div()
-        .absolute()
-        .size_full()
-        .top_0()
-        .left_0()
-        .bg(tk.mask)
+    // 上游 SettingsRoot `.panel`：宽 824、高 min(800, vh−48)、半径 R28
+    // （--dsw-radius-panel）、底色 bg-layer-2。
+    div()
+        .relative()
+        .w(px(dsh_gpui::ui_metrics::SETTINGS_PANEL_WIDTH_PX))
+        .h(px(dsh_gpui::ui_metrics::settings_panel_height(viewport_h)))
         .flex()
-        .items_center()
-        .justify_center()
+        .rounded(px(dsh_gpui::ui_metrics::SETTINGS_PANEL_RADIUS_PX))
+        .overflow_hidden()
+        .bg(tk.surface)
+        .shadow(theme::elevation_prominent())
+        .child(nav)
         .child(
-            // 上游 SettingsRoot `.panel`：宽 800、高 min(800, vh−48)（高度取
-            // 视口而非内容——切换分节时面板不随内容抖动）、半径 R28
-            //（--dsw-radius-panel）、底色 bg-layer-2。曾用固定 700 高 + R24
-            //（24 不在标尺上，面板档是 R28）。
             div()
-                .relative()
-                .w(px(dsh_gpui::ui_metrics::SETTINGS_PANEL_WIDTH_PX))
-                .h(px(dsh_gpui::ui_metrics::settings_panel_height(
-                    window.viewport_size().height.into(),
-                )))
-                .flex()
-                .rounded(px(dsh_gpui::ui_metrics::SETTINGS_PANEL_RADIUS_PX))
-                .overflow_hidden()
-                .bg(tk.surface)
-                // web Modal 卡（alpha.4）：描边 l1 画进 elevation-prominent
-                .shadow(theme::elevation_prominent())
-                .child(nav)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .v_flex()
-                        .child(header)
-                        .child(options),
-                )
-                .when_some(confirm.clone(), |col, id| {
-                    col.child(
-                        // 删除确认 Modal（web deleteDialog：遮罩 + 小卡）
-                        div()
-                            .absolute()
-                            .size_full()
-                            .top_0()
-                            .left_0()
-                            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.3))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .w(px(420.0))
-                                    .v_flex()
-                                    .gap_3()
-                                    .p_4()
-                                    // web Modal 卡（alpha.4）：r24、border 撤
-                                    // 掉、描边 l1 画进 elevation-prominent
-                                    .rounded(px(24.0))
-                                    .bg(tk.surface)
-                                    .shadow(theme::elevation_prominent())
-                                    .child(
-                                        div()
-                                            .text_size(px(theme::FONT_ROW))
-                                            .line_height(px(22.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(tk.text)
-                                            .child(format!("删除 {id}？")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(theme::FONT_CAPTION))
-                                            .line_height(px(theme::FONT_CAPTION_LEADING))
-                                            .text_color(tk.text_3)
-                                            .child("删除 {id} 会移除其配置；其使用的凭证（如有）由其他位置管理，将会保留。".replace("{id}", &id)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .justify_end()
-                                            .gap_2()
-                                            .child({
-                                                let t = this.clone();
-                                                action_button("del-cancel", "取消", false, cx, move |_, _, cx| {
-                                                    t.update(cx, |v, cx| {
-                                                        v.confirm_delete = None;
-                                                        cx.notify();
-                                                    });
-                                                })
-                                            })
-                                            .child({
-                                                let t = this.clone();
-                                                let id2 = id.clone();
-                                                div()
-                                                    .id("del-confirm")
-                                                    .h(px(36.0))
-                                                    .px(px(14.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .rounded(px(18.0))
-                                                    .border_1()
-                                                    .border_color(tk.error)
-                                                    .text_size(px(theme::FONT_ROW))
-                                                    .line_height(px(22.0))
-                                                    .text_color(tk.error)
-                                                    .cursor_pointer()
-                                                    .hover(|st| st.bg(gpui::hsla(0.0, 0.9, 0.55, 0.12)))
-                                                    .on_click(move |_, _, cx| {
-                                                        let id = id2.clone();
-                                                        t.update(cx, |v, cx| {
-                                                            v.remove_provider(&id);
-                                                            v.confirm_delete = None;
-                                                            cx.notify();
-                                                        });
-                                                    })
-                                                    .child(format!("删除 {id}"))
-                                            }),
-                                    ),
-                            ),
-                    )
-                })
-                .when_some(app.fetch_target.clone(), |col, target| {
-                    col.child(fetch_modal(app, &this, &target, cx))
-                }),
-        );
+                .flex_1()
+                .min_w_0()
+                .v_flex()
+                .child(header)
+                .child(options),
+        )
+}
 
-    panel
-                .flex()
-                .rounded(px(24.0))
-                .overflow_hidden()
-                .bg(tk.surface)
-                // web Modal 卡（alpha.4）：描边 l1 画进 elevation-prominent
-                .shadow(theme::elevation_prominent())
+/// 删除模型提供方的确认（web 删除类对话框：警示头行 + 描述 + 取消 / 删除两枚
+/// outline）。叠在设置面板之上，是独立的官方 Dialog。
+pub(crate) fn delete_confirm_body(app: &AppView, _this: &Entity<AppView>, cx: &App) -> AnyElement {
+    let tk = theme::t();
+    let id = app.confirm_delete.clone().unwrap_or_default();
+    div()
+        .child(kit::modal_header(
+            format!("删除 {id}？"),
+            true,
+            cx,
+        ))
+        .child(kit::modal_description(format!(
+            "删除 {id} 会移除其配置；其使用的凭证（如有）由其他位置管理，将会保留。"
+        )))
+        .child(
+            kit::modal_footer()
+                .child(kit::button_md("modal-cancel", "取消", false, cx, kit::cancel))
+                .child(
+                    kit::button_md("modal-confirm", "删除", false, cx, kit::confirm)
+                        .text_color(tk.error),
+                ),
+        )
+        .into_any_element()
 }
 
 /// 导航格（web .navCell：40px、r12、pad(9,16,9,12)、14/22、active 填充）。
@@ -402,7 +322,7 @@ fn segmented(
 }
 
 /// 通用设置页。
-fn general_page(app: &AppView, this: &Entity<AppView>, cx: &mut App) -> Div {
+fn general_page(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
     let tk = theme::t();
     let t = this.clone();
     let t_ws_switch = t.clone();
@@ -683,7 +603,7 @@ fn preset_chip(app: &AppView, this: &Entity<AppView>) -> Stateful<Div> {
 
 /// 模型页（web ModelsSection）：标题/说明 + 已配置提供方 rowCard 列表 +
 /// addBlock（两枚虚线按钮 / adopt 卡 / declare 卡）。
-fn models_page(app: &AppView, this: &Entity<AppView>, _window: &mut Window, cx: &mut App) -> Div {
+fn models_page(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
 
     // --- 已配置提供方：DeepSeek rowCard + 自定义 rowCards ---
     let deepseek_row = provider_row(
@@ -2299,9 +2219,10 @@ fn fetch_check(picked: bool) -> Div {
     }
 }
 
-/// 候选弹层（web ModelListEditor 的 fetchDialog Modal）：标题/描述/搜索 +
-/// 全选切换/勾选列表（上限 320px 滚动）/取消 + 添加所选。
-fn fetch_modal(app: &AppView, this: &Entity<AppView>, _target: &FetchTarget, cx: &App) -> Div {
+/// 获取可用模型的候选弹层（web ModelListEditor 的 fetchDialog Modal）：头行 +
+/// 描述 + 搜索框 / 全选切换 + 勾选列表（上限 320px 滚动）+ 取消 / 添加所选。
+/// 模态层是独立的官方 Dialog（`ModalKind::SettingsFetch`），这里只是内容。
+pub(crate) fn fetch_body(app: &AppView, this: &Entity<AppView>, cx: &App) -> AnyElement {
     let tk = theme::t();
     let visible = app.fetch_visible(cx);
     let any_visible = !visible.is_empty();
@@ -2347,77 +2268,41 @@ fn fetch_modal(app: &AppView, this: &Entity<AppView>, _target: &FetchTarget, cx:
         );
     }
 
+    // web 工具条右侧是 ghost 小钮（28 / 12·18）；没有可见候选时禁用
+    let t_toggle = this.clone();
+    let toggle = Button::new("fetch-toggle-all")
+        .custom(kit::quiet(cx, tk.text_2))
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .when(!any_visible, |b| b.disabled(true))
+        .on_click(move |_, _, cx| {
+            t_toggle.update(cx, |v, cx| v.fetch_toggle_visible(cx));
+        })
+        .child(kit::label(
+            if all_picked { "取消全选" } else { "全选" },
+            12.0,
+            18.0,
+        ));
+
     div()
-        .absolute()
-        .size_full()
-        .top_0()
-        .left_0()
-        .bg(gpui::hsla(0.0, 0.0, 0.0, 0.3))
-        .flex()
-        .items_center()
-        .justify_center()
+        .v_flex()
+        .child(kit::modal_header("选择要添加的模型", false, cx))
+        .child(kit::modal_description(
+            "以下是模型提供方的可用模型，勾选要添加的模型。",
+        ))
         .child(
-            div()
-                .w(px(520.0))
-                .v_flex()
-                .gap(px(10.0))
-                .p(px(20.0))
-                // web Modal 卡（alpha.4）：r24、描边 l1 画进 elevation-prominent
-                .rounded(px(24.0))
-                .bg(tk.surface)
-                .shadow(theme::elevation_prominent())
+            kit::modal_body(false)
+                // web .candidateToolbar：搜索框（flex-1）+ 全选切换
                 .child(
-                    div()
-                        .text_size(px(theme::FONT_ROW))
-                        .line_height(px(22.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tk.text)
-                        .child("选择要添加的模型"),
-                )
-                .child(
-                    div()
-                        .text_size(px(theme::FONT_CAPTION))
-                        .line_height(px(theme::FONT_CAPTION_LEADING))
-                        .text_color(tk.text_3)
-                        .child("以下是模型提供方的可用模型，勾选要添加的模型。"),
-                )
-                .child(
-                    // web .candidateToolbar：搜索框（flex-1）+ 全选切换
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .mb_1()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&app.fetch_query).w_full()),
-                        )
-                        .child({
-                            let t = this.clone();
-                            let toggle = div()
-                                .id("fetch-toggle-all")
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .flex()
-                                .items_center()
-                                .rounded(px(14.0))
-                                .text_size(px(theme::FONT_CAPTION))
-                                .line_height(px(theme::FONT_CAPTION_LEADING))
-                                .child(if all_picked { "取消全选" } else { "全选" });
-                            if !any_visible {
-                                toggle.text_color(tk.text_3)
-                            } else {
-                                toggle
-                                    .text_color(tk.text_2)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(tk.hover).text_color(tk.text))
-                                    .on_click(move |_, _, cx| {
-                                        t.update(cx, |v, cx| v.fetch_toggle_visible(cx));
-                                    })
-                            }
-                        }),
+                        .mb(px(6.0))
+                        .child(div().flex_1().min_w_0().child(Input::new(&app.fetch_query).w_full()))
+                        .child(toggle),
                 )
                 .child(if !any_visible {
                     div()
@@ -2432,30 +2317,27 @@ fn fetch_modal(app: &AppView, this: &Entity<AppView>, _target: &FetchTarget, cx:
                         .max_h(px(320.0))
                         .overflow_y_scroll()
                         .child(list)
-                })
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child({
-                            let t = this.clone();
-                            action_button("fetch-cancel", "取消", false, cx, move |_, window, cx| {
-                                let query = t.read_with(cx, |v, _| v.fetch_query.clone());
-                                t.update(cx, |v, cx| v.fetch_close(cx));
-                                query.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
-                            })
-                        })
-                        .child({
-                            let t = this.clone();
-                            action_button("fetch-adopt", "添加所选", false, cx, move |_, window, cx| {
-                                let query = t.read_with(cx, |v, _| v.fetch_query.clone());
-                                t.update(cx, |v, cx| v.fetch_adopt(window, cx));
-                                query.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
-                            })
-                        }),
-                ),
+                }),
         )
+        .child(
+            // web 两枚都是 outline
+            kit::modal_footer()
+                .child(kit::button_md(
+                    "modal-cancel",
+                    "取消",
+                    false,
+                    cx,
+                    kit::cancel,
+                ))
+                .child(kit::button_md(
+                    "modal-confirm",
+                    "添加所选",
+                    false,
+                    cx,
+                    kit::confirm,
+                )),
+        )
+        .into_any_element()
 }
 
 

@@ -57,6 +57,8 @@ use dsh_gpui::{
 pub(crate) use dsh_gpui::EnterBehavior;
 use std::collections::{HashMap, HashSet};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2032,6 +2034,10 @@ pub(crate) struct AppView {
     /// 触发器外，「/」命令菜单的 model / permission 两项也会打开它们）
     model_menu: bool,
     permission_menu: bool,
+    /// 模态台账（官方 Dialog 的开合对齐到下面的业务状态，见 `kit::modal_sync`）
+    modals: kit::ModalSlots,
+    /// 各模态的内容视图（订阅本实体的 `ModalBody`，首次打开时建、之后复用）
+    modal_bodies: HashMap<ModalKind, Entity<ModalBody>>,
     /// 完全权限风险确认模态开合（上游 RiskConfirmation 门）
     full_access_confirm: bool,
     /// 风险确认的知情勾选
@@ -2456,6 +2462,8 @@ impl AppView {
             hero_ws_menu: false,
             model_menu: false,
             permission_menu: false,
+            modals: kit::ModalSlots::default(),
+            modal_bodies: HashMap::new(),
             full_access_confirm: false,
             full_access_ack: false,
             permission_preset: "workspace-write".into(),
@@ -7337,169 +7345,17 @@ impl Render for AppView {
         if self.dock.open {
             root = root.child(self.render_dock(DOCK_WIDTH, this.clone()));
         }
-        if let Some(ws_id) = self.renaming_workspace.clone() {
-            let _settings_this = this.clone();
-            let this2 = this.clone();
-            let t_cancel = this2.clone();
-            let t_save = this2.clone();
-            let id = ws_id.clone();
-            root = root.child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .top_0()
-                    .left_0()
-                    .bg(gpui::hsla(0.0, 0.0, 0.0, 0.3))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(px(360.0))
-                            .v_flex()
-                            .gap_3()
-                            .p_4()
-                            // web Modal 弹窗卡（alpha.4）：r24、border 撤掉、
-                            // 描边 l1 画进 elevation-prominent
-                            .rounded(px(24.0))
-                            .bg(theme::t().surface)
-                            .shadow(theme::elevation_prominent())
-                            .child(div().text_size(px(theme::FONT_ROW)).line_height(px(22.0)).font_weight(FontWeight::MEDIUM).text_color(theme::t().text).child("重命名工作区"))
-                            .child(Input::new(&self.rename_input).w_full())
-                            .child(
-                                div().flex().justify_end().gap_2()
-                                    .child({
-                                        let t = t_cancel.clone();
-                                        action_btn_lite("ws-rename-cancel", "取消", false, cx, move |_, _, cx| {
-                                            t.update(cx, |v, cx| { v.renaming_workspace = None; cx.notify(); });
-                                        })
-                                    })
-                                    .child(action_btn_lite("ws-rename-save", "保存", true, cx, move |_, window, cx| {
-                                        let title = t_save.read_with(cx, |v, _| v.rename_input.read_with(cx, |s, _| s.value().trim().to_string()));
-                                        t_save.update(cx, |v, cx| {
-                                            v.rename_workspace(&id, title.clone());
-                                            v.rename_input.update(cx, |s, cx| s.set_value("", window, cx));
-                                            v.refresh_sidebar(cx);
-                                            cx.notify();
-                                        });
-                                    })),
-                            ),
-                    ),
-            );
-        }
-        if let Some(sess_id) = self.renaming_session.clone() {
-            let t_cancel = this.clone();
-            let t_save = this.clone();
-            let id = sess_id.clone();
-            root = root.child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .top_0()
-                    .left_0()
-                    .bg(gpui::hsla(0.0, 0.0, 0.0, 0.3))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(px(360.0))
-                            .v_flex()
-                            .gap_3()
-                            .p_4()
-                            // web Modal 弹窗卡（alpha.4）：r24、border 撤掉、
-                            // 描边 l1 画进 elevation-prominent
-                            .rounded(px(24.0))
-                            .bg(theme::t().surface)
-                            .shadow(theme::elevation_prominent())
-                            .child(div().text_size(px(theme::FONT_ROW)).line_height(px(22.0)).font_weight(FontWeight::MEDIUM).text_color(theme::t().text).child("重命名会话"))
-                            .child(Input::new(&self.rename_input).w_full())
-                            .child(
-                                div().flex().justify_end().gap_2()
-                                    .child({
-                                        let t = t_cancel.clone();
-                                        action_btn_lite("sess-rename-cancel", "取消", false, cx, move |_, _, cx| {
-                                            t.update(cx, |v, cx| { v.renaming_session = None; cx.notify(); });
-                                        })
-                                    })
-                                    .child(action_btn_lite("sess-rename-save", "保存", true, cx, move |_, window, cx| {
-                                        let title = t_save.read_with(cx, |v, _| v.rename_input.read_with(cx, |s, _| s.value().trim().to_string()));
-                                        t_save.update(cx, |v, cx| {
-                                            v.rename_session(&id, title.clone(), cx);
-                                            v.renaming_session = None;
-                                            v.rename_input.update(cx, |s, cx| s.set_value("", window, cx));
-                                            cx.notify();
-                                        });
-                                    })),
-                            ),
-                    ),
-            );
-        }
-        if let Some((del_id, del_title)) = self.confirm_session_delete.clone() {
-            let t_cancel = this.clone();
-            let t_confirm = this.clone();
-            root = root.child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .top_0()
-                    .left_0()
-                    .bg(gpui::hsla(0.0, 0.0, 0.0, 0.3))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w(px(360.0))
-                            .v_flex()
-                            .gap_3()
-                            .p_4()
-                            .rounded(px(24.0))
-                            .bg(theme::t().surface)
-                            .shadow(theme::elevation_prominent())
-                            .child(div().text_size(px(theme::FONT_ROW)).line_height(px(22.0)).font_weight(FontWeight::MEDIUM).text_color(theme::t().text).child("删除会话"))
-                            .child(
-                                div()
-                                    .text_size(px(theme::FONT_ROW))
-                                    .line_height(px(22.0))
-                                    .text_color(theme::t().text_2)
-                                    .child(format!("删除「{del_title}」将移除其完整会话日志（不可恢复）。归档可保留日志并从列表隐藏。")),
-                            )
-                            .child(
-                                div().flex().justify_end().gap_2()
-                                    .child(action_btn_lite("sess-del-cancel", "取消", false, cx, move |_, _, cx| {
-                                        t_cancel.update(cx, |v, cx| { v.confirm_session_delete = None; cx.notify(); });
-                                    }))
-                                    .child({
-                                        let tk = theme::t();
-                                        div()
-                                            .id("sess-del-confirm")
-                                            .h(px(36.0))
-                                            .px(px(14.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px(18.0))
-                                            .border_1()
-                                            .border_color(tk.error)
-                                            .text_size(px(theme::FONT_ROW))
-                                            .line_height(px(22.0))
-                                            .text_color(tk.error)
-                                            .cursor_pointer()
-                                            .hover(|st| st.bg(gpui::hsla(0.0, 0.9, 0.55, 0.12)))
-                                            .on_click(move |_, _, cx| {
-                                                let sid = dsh_llm::SessionId::new(del_id.clone());
-                                                t_confirm.update(cx, |v, cx| {
-                                                    v.confirm_session_delete = None;
-                                                    v.delete_session(&sid, cx);
-                                                });
-                                            })
-                                            .child("删除")
-                                    }),
-                            ),
-                    ),
-            );
-        }
+        // 模态（官方 Dialog）：开合对齐到下面的业务状态，见 `sync_modal`。设置面板
+        // 先于叠在它上面的两个弹层同步，保证层序。
+        let modals = self.modals.clone();
+        sync_modal(&this, &modals, ModalKind::RenameWorkspace, self.renaming_workspace.is_some(), window, cx);
+        sync_modal(&this, &modals, ModalKind::RenameSession, self.renaming_session.is_some(), window, cx);
+        sync_modal(&this, &modals, ModalKind::DeleteSession, self.confirm_session_delete.is_some(), window, cx);
+        sync_modal(&this, &modals, ModalKind::FullAccess, self.full_access_confirm, window, cx);
+        sync_modal(&this, &modals, ModalKind::ImageViewer, self.image_viewer.source().is_some(), window, cx);
+        sync_modal(&this, &modals, ModalKind::Settings, self.settings_open, window, cx);
+        sync_modal(&this, &modals, ModalKind::SettingsDelete, self.confirm_delete.is_some(), window, cx);
+        sync_modal(&this, &modals, ModalKind::SettingsFetch, self.fetch_target.is_some(), window, cx);
         // #2 plan 审阅面板（上游 PlanReviewPanel）：计划待审卡——
         // 标题+首段摘要 + 要求修改（拒）/ 同意执行两钮；点答即关面板
         // 并经 answer 通道回阻塞中的 exit_plan_mode 工具
@@ -8074,40 +7930,6 @@ impl Render for AppView {
                             ),
                     ),
             );
-        }
-        // #24 image.open「查看大图」：全窗遮罩（黑 65%）居中 contain，
-        // 点击任意处关闭（上游 lightbox 语义）
-        if let Some(src) = self.image_viewer.source().map(str::to_string) {
-            let t_close = this.clone();
-            root = root.child(
-                div()
-                    .id("image-viewer-mask")
-                    .absolute()
-                    .size_full()
-                    .top_0()
-                    .left_0()
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(gpui::hsla(0.0, 0.0, 0.0, 0.65))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        t_close.update(cx, |v, cx| {
-                            v.image_viewer.close();
-                            cx.notify();
-                        });
-                    })
-                    .child(
-                        gpui::img(std::path::PathBuf::from(src))
-                            .max_w(px(self.viewport * 0.9))
-                            .max_h(px(900.0))
-                            .object_fit(gpui::ObjectFit::Contain),
-                    ),
-            );
-        }
-        if self.settings_open {
-            root = root.child(settings::render_settings(self, this, window, cx));
         }
         // 顶栏（TitleBar）与主背景同色且无边线：窗口顶部与内容视觉一体；
         // macOS 左侧 80px 让位红绿灯，整条可拖动窗口（gpui-component 自带）
@@ -8860,131 +8682,7 @@ impl AppView {
                 .child(div().flex_1().min_h_0().child(self.chat.clone()))
                 .child(self.render_composer_area(t, has_text, width, snap, cx));
         }
-        // 完全权限风险确认门（上游 RiskConfirmation，居中模态）
-        if self.full_access_confirm {
-            center = center.child(self.full_access_modal(&this));
-        }
         center
-    }
-
-    /// 完全权限风险确认模态（上游 RiskConfirmation 文案）：遮罩 + 居中
-    /// 卡；知情勾选后「启用完全权限」才可点。
-    fn full_access_modal(&self, this: &Entity<AppView>) -> Stateful<Div> {
-        let t_cancel = this.clone();
-        let t_enable = this.clone();
-        let t_ack = this.clone();
-        let ack = self.full_access_ack;
-        div()
-            .id("full-access-confirm")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.35))
-            .child(
-                div()
-                    .id("full-access-card")
-                    .w(px(420.0))
-                    .p(px(20.0))
-                    .rounded(px(16.0))
-                    .bg(theme::t().menu)
-                    .shadow(theme::elevation_prominent())
-                    .v_flex()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .line_height(px(22.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::t().text)
-                            .child("确认启用完全权限？"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .line_height(px(20.0))
-                            .text_color(theme::t().text_2)
-                            .child("启用完全权限后，智能体将减少确认步骤，并且可以直接执行更多操作，包括敏感操作、文件修改或外部命令。仅建议在你信任当前任务时使用。"),
-                    )
-                    .child(
-                        // 官方 Checkbox（受控：on_click 回传请求值）：a11y checkbox
-                        // 角色 + 键盘空格切换；文案排印钉 web（13/20 二级字）。
-                        Checkbox::new("full-access-ack")
-                            .checked(ack)
-                            .on_click(move |next, _, cx| {
-                                t_ack.update(cx, |v, cx| {
-                                    v.full_access_ack = *next;
-                                    cx.notify();
-                                });
-                            })
-                            .child(
-                                kit::label("我已了解风险，并愿意继续", 13.0, 20.0)
-                                    .text_color(theme::t().text_2),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("fa-cancel")
-                                    .h(px(30.0))
-                                    .px(px(12.0))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(8.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme::t().hover))
-                                    .on_click(move |_, _, cx| {
-                                        t_cancel.update(cx, |v, cx| {
-                                            v.full_access_confirm = false;
-                                            v.full_access_ack = false;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .text_size(px(13.0))
-                                    .text_color(theme::t().text_2)
-                                    .child("取消"),
-                            )
-                            .child(
-                                div()
-                                    .id("fa-enable")
-                                    .h(px(30.0))
-                                    .px(px(12.0))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(8.0))
-                                    .map(|d| {
-                                        if ack {
-                                            d.bg(theme::t().accent)
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(theme::t().accent_hover))
-                                        } else {
-                                            d.bg(theme::t().accent).opacity(0.5)
-                                        }
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        if !ack {
-                                            return;
-                                        }
-                                        t_enable.update(cx, |v, cx| {
-                                            v.full_access_confirm = false;
-                                            v.full_access_ack = false;
-                                            v.switch_permission("danger-full-access", cx);
-                                            cx.notify();
-                                        });
-                                    })
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(gpui::white())
-                                    .child("启用完全权限"),
-                            ),
-                    ),
-            )
     }
 
     /// 会话 header：标题行 + 对话/轨迹 tab（ConversationRoot .header）。
@@ -11480,34 +11178,483 @@ fn session_is_blank(session: &Session) -> bool {
         .any(|e| matches!(e.event, SessionEvent::TurnStart { .. }))
 }
 
-/// 简易胶囊按钮（重命名对话框用）——官方 `Button`，几何与色值钉 web 标尺。
-fn action_btn_lite(
-    id: &'static str,
-    label: &'static str,
-    primary: bool,
-    cx: &App,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Button {
-    let tk = theme::t();
-    Button::new(id)
-        .custom(if primary {
-            kit::filled(cx, gpui::white(), tk.accent_hover)
-        } else {
-            // web Button .outline（alpha.4）：0.5px，色阶 l2→l3
-            kit::outlined(cx, tk.text, tk.border_l3)
-        })
-        .h(px(32.0))
+// --- 模态 --------------------------------------------------------------------
+//
+// 模态层交给官方 `Dialog`（`window.open_dialog`，#148）：焦点圈定、Esc / 遮罩点击
+// 关闭、关闭后焦点归位、多层堆叠与 a11y dialog 角色都归官方；业务状态仍是唯一
+// 事实源（`renaming_session = Some(..)` 即「该模态应当打开」），渲染期由
+// `sync_modal` 对齐。卡 chrome 与头行 / 正文 / 页脚按 web Modal 钉在 `kit::modal`
+// 一族里；内容放进订阅了 AppView 的 `ModalBody`——对话框层的构建闭包只在那一层
+// 自身重画时才重跑，读不到 AppView 之后的变化（勾选、输入、候选筛选）。
+
+/// 本仓的模态。`key` 是台账里的名字，`width` / `title` 交给 `kit::modal`。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ModalKind {
+    RenameWorkspace,
+    RenameSession,
+    DeleteSession,
+    FullAccess,
+    ImageViewer,
+    Settings,
+    SettingsDelete,
+    SettingsFetch,
+}
+
+impl ModalKind {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::RenameWorkspace => "rename-workspace",
+            Self::RenameSession => "rename-session",
+            Self::DeleteSession => "delete-session",
+            Self::FullAccess => "full-access",
+            Self::ImageViewer => "image-viewer",
+            Self::Settings => "settings",
+            Self::SettingsDelete => "settings-delete",
+            Self::SettingsFetch => "settings-fetch",
+        }
+    }
+
+    /// web Modal 卡宽 380；RiskConfirmation 440；设置面板 824。图片查看没有卡，
+    /// 要的是整片舞台——官方把面宽限制在「视口 − 两侧 16」，给个够大的数即可。
+    const fn width(self) -> f32 {
+        match self {
+            Self::FullAccess => 440.0,
+            Self::Settings => 824.0,
+            Self::ImageViewer => 100_000.0,
+            _ => 380.0,
+        }
+    }
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::RenameWorkspace => "重命名工作区",
+            Self::RenameSession => "重命名会话",
+            Self::DeleteSession => "删除会话",
+            Self::FullAccess => "确认启用完全权限？",
+            Self::ImageViewer => "查看大图",
+            Self::Settings => "设置",
+            Self::SettingsDelete => "删除模型提供方",
+            Self::SettingsFetch => "选择要添加的模型",
+        }
+    }
+
+    /// 打开时聚焦并全选的输入框（web `data-modal-autofocus` + 聚焦即全选）。
+    fn autofocus(self, v: &AppView) -> Option<Entity<InputState>> {
+        match self {
+            Self::RenameWorkspace | Self::RenameSession => Some(v.rename_input.clone()),
+            _ => None,
+        }
+    }
+
+    /// 内容视图除 AppView 外还要跟随的输入实体。
+    fn inputs(self, v: &AppView) -> Vec<Entity<InputState>> {
+        self.autofocus(v).into_iter().collect()
+    }
+}
+
+/// 模态内容的宿主视图：观察 AppView（及该模态跟随的输入实体），一有变化就重画。
+///
+/// 渲染只经 `read_with` 读 AppView——在它的 render 里 `update` AppView 会再次
+/// 触发这里的观察者，形成「重画 → 更新 → 重画」的死循环。
+struct ModalBody {
+    app: Entity<AppView>,
+    kind: ModalKind,
+}
+
+impl ModalBody {
+    /// `inputs` 由调用处从 `&AppView` 取好传入：构造发生在 AppView 的 `update`
+    /// 里，这里再经实体去读它会撞上「实体正被更新」。
+    fn new(
+        app: Entity<AppView>,
+        kind: ModalKind,
+        inputs: Vec<Entity<InputState>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // AppView 不发事件：按「实体被更新」观察，覆盖各处理函数里的 notify
+        cx.observe(&app, |_, _, cx| cx.notify()).detach();
+        for input in inputs {
+            cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        }
+        Self { app, kind }
+    }
+}
+
+impl Render for ModalBody {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (kind, viewport) = (self.kind, window.viewport_size());
+        let app = self.app.clone();
+        self.app
+            .read_with(cx, |v, cx| modal_body(v, &app, kind, viewport, cx))
+    }
+}
+
+/// web `.renameInput`：高 44、pad 7/14、0.5px l4 描边、R16、透明底、14/22。
+fn rename_field(input: &Entity<InputState>) -> Input {
+    Input::new(input)
+        .appearance(false)
+        .bordered(false)
+        .w_full()
+        .h(px(44.0))
         .px(px(14.0))
+        .py(px(7.0))
         .rounded(px(16.0))
-        .cursor_pointer()
-        .bg(if primary {
-            Hsla::from(tk.accent)
+        .border(px(0.5))
+        .border_color(theme::t().border_l4)
+}
+
+/// 渲染期把官方对话框对齐到业务状态（开合台账见 `kit::modal_sync`）。`build`
+/// 是官方的渲染闭包：卡 chrome 由 `kit::modal` 钉，内容是订阅了 AppView 的
+/// `ModalBody`；首次运行时把 web 标了 autofocus 的输入框聚焦并全选。
+fn sync_modal(
+    app: &Entity<AppView>,
+    slots: &kit::ModalSlots,
+    kind: ModalKind,
+    want: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (app_build, slots_build) = (app.clone(), slots.clone());
+    let first_run = Rc::new(Cell::new(true));
+    kit::modal_sync(slots, kind.key(), want, window, cx, move |dialog, window, cx| {
+        // 构建闭包是 Fn、会重跑：每次各取一份句柄
+        let (app_ok, app_cancel) = (app_build.clone(), app_build.clone());
+        let (slots_ok, slots_cancel) = (slots_build.clone(), slots_build.clone());
+        // 内容视图首次打开时建、之后复用（读得到就不去更新 AppView）
+        let cached = app_build.read_with(cx, |v, _| v.modal_bodies.get(&kind).cloned());
+        let body = match cached {
+            Some(body) => body,
+            None => app_build.update(cx, |v, cx| v.modal_body_view(kind, cx)),
+        };
+        if first_run.replace(false) {
+            // 首次运行：web 标了 autofocus 的输入框聚焦并全选
+            if let Some(input) = app_build.read_with(cx, |v, _| kind.autofocus(v)) {
+                input.focus_handle(cx).focus(window, cx);
+                input.update(cx, |s, cx| s.select_all(window, cx));
+            }
+        }
+        let dialog = if kind == ModalKind::ImageViewer {
+            kit::modal_stage(dialog, kind.title())
         } else {
-            gpui::transparent_black()
+            kit::modal(dialog, kind.width(), kind.title())
+        };
+        dialog
+            .on_ok(move |_, window, cx| {
+                // Enter / 页脚主钮 / 确认钮；返回 false 即不关闭（如空名）
+                let close = app_ok.update(cx, |v, cx| v.modal_confirm(kind, window, cx));
+                if close {
+                    slots_ok.closed(kind.key());
+                }
+                close
+            })
+            .on_cancel(move |_, window, cx| {
+                // Esc / 遮罩 / 关闭钮 / 页脚取消钮
+                app_cancel.update(cx, |v, cx| v.modal_dismiss(kind, window, cx));
+                slots_cancel.closed(kind.key());
+                true
+            })
+            .content(move |content, _, _| content.child(body.clone()))
+    });
+}
+
+impl AppView {
+    /// 取（首次则建）某模态的内容视图。
+    fn modal_body_view(&mut self, kind: ModalKind, cx: &mut Context<Self>) -> Entity<ModalBody> {
+        if let Some(body) = self.modal_bodies.get(&kind) {
+            return body.clone();
+        }
+        let app = cx.entity().clone();
+        let inputs = kind.inputs(self);
+        let body = cx.new(|cx| ModalBody::new(app, kind, inputs, cx));
+        self.modal_bodies.insert(kind, body.clone());
+        body
+    }
+
+    /// 模态的确认路径（Enter / 页脚主钮 / 确认钮）。返回 false 表示不关闭。
+    fn modal_confirm(&mut self, kind: ModalKind, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match kind {
+            ModalKind::RenameWorkspace | ModalKind::RenameSession => {
+                let title = self
+                    .rename_input
+                    .read_with(cx, |s, _| s.value().trim().to_string());
+                if title.is_empty() {
+                    return false;
+                }
+                let session = kind == ModalKind::RenameSession;
+                let id = if session {
+                    self.renaming_session.clone()
+                } else {
+                    self.renaming_workspace.clone()
+                };
+                let Some(id) = id else {
+                    return true;
+                };
+                if session {
+                    self.rename_session(&id, title, cx);
+                } else {
+                    self.rename_workspace(&id, title);
+                    self.refresh_sidebar(cx);
+                }
+                self.rename_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                cx.notify();
+                true
+            }
+            ModalKind::DeleteSession => {
+                if let Some((id, _)) = self.confirm_session_delete.take() {
+                    self.delete_session(&dsh_llm::SessionId::new(id), cx);
+                }
+                cx.notify();
+                true
+            }
+            ModalKind::FullAccess => {
+                self.full_access_confirm = false;
+                self.full_access_ack = false;
+                self.switch_permission("danger-full-access", cx);
+                cx.notify();
+                true
+            }
+            ModalKind::Settings => false,
+            ModalKind::SettingsDelete => {
+                if let Some(id) = self.confirm_delete.take() {
+                    self.remove_provider(&id);
+                }
+                cx.notify();
+                true
+            }
+            ModalKind::SettingsFetch => {
+                self.fetch_adopt(window, cx);
+                self.fetch_query
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                true
+            }
+            ModalKind::ImageViewer => true,
+        }
+    }
+
+    /// 模态的取消路径（Esc / 遮罩 / 关闭钮 / 页脚取消钮）：清掉业务状态。
+    fn modal_dismiss(&mut self, kind: ModalKind, window: &mut Window, cx: &mut Context<Self>) {
+        match kind {
+            ModalKind::RenameWorkspace => self.renaming_workspace = None,
+            ModalKind::RenameSession => self.renaming_session = None,
+            ModalKind::DeleteSession => self.confirm_session_delete = None,
+            ModalKind::FullAccess => {
+                self.full_access_confirm = false;
+                self.full_access_ack = false;
+            }
+            ModalKind::ImageViewer => self.image_viewer.close(),
+            ModalKind::Settings => {
+                // 面板关掉，叠在它上面的两个弹层一并收起
+                self.settings_open = false;
+                self.confirm_delete = None;
+                self.fetch_target = None;
+            }
+            ModalKind::SettingsDelete => self.confirm_delete = None,
+            ModalKind::SettingsFetch => {
+                self.fetch_close(cx);
+                self.fetch_query
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+}
+
+/// 模态内容（web Modal 的头行 + 描述 / 正文 / 页脚）。只读 AppView——为什么
+/// 不能在它的 render 里 `update`，见 `ModalBody`。
+fn modal_body(
+    v: &AppView,
+    app: &Entity<AppView>,
+    kind: ModalKind,
+    viewport: gpui::Size<gpui::Pixels>,
+    cx: &App,
+) -> AnyElement {
+        let this = app.clone();
+        let tk = theme::t();
+        let cancel = kit::button_md("modal-cancel", "取消", false, cx, kit::cancel);
+        match kind {
+            ModalKind::RenameWorkspace | ModalKind::RenameSession => {
+                // web RenameSession：空名时主钮禁用
+                let blank = v
+                    .rename_input
+                    .read_with(cx, |s, _| s.value().trim().is_empty())
+                    ;
+                let session = kind == ModalKind::RenameSession;
+                div()
+                    .child(kit::modal_header(kind.title(), false, cx))
+                    .child(kit::modal_body(true).child(rename_field(&v.rename_input)))
+                    .child(
+                        kit::modal_footer()
+                            .child(cancel)
+                            .child(
+                                kit::button_md(
+                                    "modal-confirm",
+                                    if session { "重命名" } else { "保存" },
+                                    true,
+                                    cx,
+                                    kit::confirm,
+                                )
+                                .when(blank, |b| b.disabled(true)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            ModalKind::DeleteSession => {
+                let desc = v
+                    .confirm_session_delete
+                    .as_ref()
+                    .map(|(_, title)| {
+                        format!("删除「{title}」将移除其完整会话日志（不可恢复）。归档可保留日志并从列表隐藏。")
+                    })
+                    .unwrap_or_default();
+                div()
+                    .child(kit::modal_header(kind.title(), true, cx))
+                    .child(kit::modal_description(desc))
+                    .child(
+                        // web 删除对话框：两枚都是 outline，删除项字色取 error
+                        kit::modal_footer()
+                            .child(cancel)
+                            .child(
+                                kit::button_md("modal-confirm", "删除", false, cx, kit::confirm)
+                                    .text_color(tk.error),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            ModalKind::FullAccess => {
+                // 上游 RiskConfirmation：警示头行 + 描述 + 知情勾选；勾选后主钮才可点
+                let ack = v.full_access_ack;
+                let t_ack = this.clone();
+                div()
+                    .child(kit::modal_header(kind.title(), true, cx))
+                    // web `.warning .header + .body { margin-top: 0 }`
+                    .child(
+                        kit::modal_body(false)
+                            .mt_0()
+                            .child(
+                                kit::label(
+                                    "启用完全权限后，智能体将减少确认步骤，并且可以直接执行更多操作，包括敏感操作、文件修改或外部命令。仅建议在你信任当前任务时使用。",
+                                    14.0,
+                                    22.0,
+                                )
+                                .text_color(tk.text_2),
+                            )
+                            .child(
+                                div().mt(px(16.0)).child(
+                                    // 官方 Checkbox（受控：on_click 回传请求值）：a11y checkbox
+                                    // 角色 + 键盘空格切换
+                                    Checkbox::new("full-access-ack")
+                                        .checked(ack)
+                                        .on_click(move |next, _, cx| {
+                                            t_ack.update(cx, |v, cx| {
+                                                v.full_access_ack = *next;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(
+                                            kit::label("我已了解风险，并愿意继续", 14.0, 20.0)
+                                                .text_color(tk.text_2),
+                                        ),
+                                ),
+                            ),
+                    )
+                    .child(
+                        kit::modal_footer()
+                            .child(cancel.min_w(px(72.0)))
+                            .child(
+                                kit::button_md(
+                                    "modal-confirm",
+                                    "启用完全权限",
+                                    true,
+                                    cx,
+                                    kit::confirm,
+                                )
+                                .min_w(px(136.0))
+                                .when(!ack, |b| b.disabled(true)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            ModalKind::ImageViewer => image_viewer_body(v, &this, viewport, cx),
+            ModalKind::Settings => {
+                settings::settings_panel(v, &this, f32::from(viewport.height), cx)
+                    .into_any_element()
+            }
+            ModalKind::SettingsDelete => settings::delete_confirm_body(v, &this, cx),
+            ModalKind::SettingsFetch => settings::fetch_body(v, &this, cx),
+        }
+}
+
+
+/// 图片查看（上游 ImageLightbox）：整片透明舞台上居中放大图，四周留 40
+/// （官方面已内缩 16，面内再留 24）；点空白处关闭、点图不关；右上角 36px 圆形
+/// 关闭钮离窗口边 20。图片自带 R16 / input-major 底 / elevation-prominent。
+fn image_viewer_body(
+    v: &AppView,
+    this: &Entity<AppView>,
+    viewport: gpui::Size<gpui::Pixels>,
+    cx: &App,
+) -> AnyElement {
+    let _ = this;
+    let tk = theme::t();
+    let Some(src) = v.image_viewer.source().map(str::to_string) else {
+        return div().into_any_element();
+    };
+    let (vw, vh): (f32, f32) = (viewport.width.into(), viewport.height.into());
+    div()
+        .relative()
+        .size_full()
+        // 点到空白处即关闭（web mask 的 onMouseDown）
+        .on_any_mouse_down(|_, window, cx| {
+            window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx)
         })
-        .when(!primary, |b| b.border(px(0.5)).border_color(tk.border_l3))
-        .on_click(on_click)
-        .child(kit::label(label, theme::FONT_ROW, 22.0))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .max_w(px(vw - 80.0))
+                        .max_h(px(vh - 80.0))
+                        .rounded(px(16.0))
+                        .bg(tk.surface)
+                        .overflow_hidden()
+                        .shadow(theme::elevation_prominent())
+                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            gpui::img(std::path::PathBuf::from(src))
+                                .max_w(px(vw - 80.0))
+                                .max_h(px(vh - 80.0))
+                                .object_fit(gpui::ObjectFit::Contain),
+                        ),
+                ),
+        )
+        .child(
+            // web `.close`：36px 圆钮、l2 发丝边、input-major 底、16px 图标
+            Button::new("image-viewer-close")
+                .custom(kit::quiet(cx, tk.text))
+                .icon(IconName::Close)
+                .size(px(36.0))
+                .p_0()
+                .rounded_full()
+                .border(px(0.5))
+                .border_color(tk.border_l2)
+                .bg(tk.surface)
+                .cursor_pointer()
+                .accessibility_label("关闭")
+                .on_click(kit::cancel)
+                .absolute()
+                .top(px(4.0))
+                .right(px(4.0)),
+        )
+        .into_any_element()
 }
 
 // --- 启动 --------------------------------------------------------------------

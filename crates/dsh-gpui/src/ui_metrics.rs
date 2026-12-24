@@ -304,7 +304,7 @@ pub const LINK_BUTTON_LEADING_PX: f32 = 18.0;
 // 半径 `--dsw-radius-panel`（**R28**）、底色 `bg-layer-2`、elevation-prominent。
 // 面板高度取视口而非内容，是为了切换分节时不随内容抖动。rustdsh 旧实现把
 // 半径写成 24（非标尺档：面板档是 R28）且高度硬编码 700。
-pub const SETTINGS_PANEL_WIDTH_PX: f32 = 800.0;
+pub const SETTINGS_PANEL_WIDTH_PX: f32 = 824.0;
 pub const SETTINGS_PANEL_MAX_HEIGHT_PX: f32 = 800.0;
 pub const SETTINGS_PANEL_AIR_PX: f32 = 24.0;
 pub const SETTINGS_PANEL_RADIUS_PX: f32 = RADIUS_PANEL_PX;
@@ -594,7 +594,7 @@ mod tests {
         assert_eq!(SETTINGS_PANEL_RADIUS_PX, RADIUS_PANEL_PX);
         assert_eq!(SETTINGS_PANEL_RADIUS_PX, 28.0);
         assert_ne!(SETTINGS_PANEL_RADIUS_PX, 24.0);
-        assert_eq!(SETTINGS_PANEL_WIDTH_PX, 800.0);
+        assert_eq!(SETTINGS_PANEL_WIDTH_PX, 824.0);
         // 高度取 min(800, vh − 48)：高视口封顶 800，矮视口让出上下各 24px
         assert_eq!(settings_panel_height(2000.0), 800.0);
         assert_eq!(settings_panel_height(848.0), 800.0);

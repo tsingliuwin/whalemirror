@@ -1169,10 +1169,18 @@ fn workspace_menu(menu: PopupMenu, app: &Entity<AppView>, ws: &str) -> PopupMenu
     let (rename, delete) = (app.clone(), app.clone());
     let (id, delete_id) = (ws.to_string(), ws.to_string());
     kit::menu_sized(kit::MenuRow::Standard.menu(menu), 144.0, 360.0, None)
-        .item(PopupMenuItem::new("重命名").on_click(move |_, _, cx| {
+        .item(PopupMenuItem::new("重命名").on_click(move |_, window, cx| {
             let id = id.clone();
             rename.update(cx, |v, cx| {
+                // web 重命名草稿取当前标题（打开时聚焦并全选）
+                let title = v
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map(|w| w.title.clone())
+                    .unwrap_or_default();
                 v.renaming_workspace = Some(id);
+                v.rename_input.update(cx, |s, cx| s.set_value(&title, window, cx));
                 cx.notify();
             });
         }))

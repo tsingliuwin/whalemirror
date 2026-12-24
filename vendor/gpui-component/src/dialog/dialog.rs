@@ -452,6 +452,13 @@ impl Dialog {
         self
     }
 
+    /// [dsh] Names the dialog for assistive technology without the stock title
+    /// row, for callers that draw their own header inside the content.
+    pub fn accessible_title(mut self, title: impl Into<SharedString>) -> Self {
+        self.accessible_title = Some(title.into());
+        self
+    }
+
     /// Sets the header of the dialog, rendered above the title and content.
     pub(crate) fn header(mut self, header: impl IntoElement) -> Self {
         self.header = Some(header.into_any_element());

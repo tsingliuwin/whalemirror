@@ -108,6 +108,8 @@ pub struct Tokens {
     pub warn_label: Rgba,
     /// `--dsw-alias-state-warn-tertiary`（轨迹 tool tag 底）。
     pub warn_tertiary: Rgba,
+    /// `--dsw-alias-state-warn-primary`（警示对话框标题图标；亮暗同值 amber-500）。
+    pub warn_primary: Rgba,
     /// `--dsw-alias-state-success-tertiary`（轨迹 user/context tag 底）。
     pub success_tertiary: Rgba,
     /// 轨迹 message tag 字（color-mix(brand-new 60%, error-secondary) 实值）。
@@ -161,6 +163,7 @@ pub const DARK: Tokens = Tokens {
     module_platform: rgb_const(0x353638),       // neutral-bluish-800
     warn_label: rgb_const(0xdd8629),            // amber-600
     warn_tertiary: rgb_const(0x27241f),         // amber-900
+    warn_primary: rgb_const(0xf59e0b),          // amber-500
     success_tertiary: rgb_const(0x233c2c),      // green-900
     tag_message_fg: rgb_const(0x9474bc),        // mix(brand-new 60%, red-400)
     tag_message_bg: rgb_const(0x352f3a),        // mix(…55%… 15%, layer-1)
@@ -208,6 +211,7 @@ pub const LIGHT: Tokens = Tokens {
     module_platform: rgb_const(0xf5f6f7),       // neutral-bluish-60
     warn_label: rgb_const(0xdd8629),            // amber-600
     warn_tertiary: rgb_const(0xfef5e7),         // amber-100
+    warn_primary: rgb_const(0xf59e0b),          // amber-500
     success_tertiary: rgb_const(0xe6faed),      // green-100
     tag_message_fg: rgb_const(0x886bae),        // mix(brand-new 60%, red-400)
     tag_message_bg: rgb_const(0xeee8f2),        // mix(…55%… 15%, layer-1)
@@ -269,7 +273,9 @@ pub fn apply(mode: ThemeMode, cx: &mut gpui::App) {
         c.foreground = tk.text.into();
         c.border = tk.border_l2;
         c.input = tk.surface.into();
-        c.overlay = tk.surface_2.into();
+        // 官方 Dialog 的遮罩色（`overlay_color` 读这一位）：web Modal / 设置面板 /
+        // 图片查看的 mask 都是 bg-mask-1（亮 24% / 暗 50%），不模糊。
+        c.overlay = tk.mask.into();
 
         c.sidebar = tk.sidebar_bg.into();
         c.sidebar_foreground = tk.text.into();

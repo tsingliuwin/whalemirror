@@ -462,6 +462,81 @@ pub const SETTINGS_FOLD_TOGGLE_RADIUS_PX: f32 = RADIUS_SM_PX;
 pub const SETTINGS_FOLD_TOGGLE_FONT_PX: f32 = 13.0;
 pub const SETTINGS_FOLD_TOGGLE_LEADING_PX: f32 = 20.0;
 pub const SETTINGS_FOLD_CHEVRON_PX: f32 = 14.0;
+/// `.foldHead { gap: 4px 8px }`：标题 ↔ 状态 ↔ 动作组之间 8（换行时的行距 4
+/// gpui 没有，统一取 8）；`.foldActions { gap: 4; margin-left: auto }`。
+pub const SETTINGS_FOLD_HEAD_GAP_PX: f32 = 8.0;
+pub const SETTINGS_FOLD_ACTIONS_GAP_PX: f32 = 4.0;
+// `.foldMeta`：12/18 三级字。
+pub const SETTINGS_FOLD_META_FONT_PX: f32 = 12.0;
+pub const SETTINGS_FOLD_META_LEADING_PX: f32 = 18.0;
+// `.textAction`（「恢复默认」）：pad 0 2、R-xs、透明底、二级字 12/18、下划线
+// 偏移 2；hover 升一级字。盒高 = 行高 18（官方 Medium 档的 32 须显式盖）。
+pub const SETTINGS_TEXT_ACTION_PAD_X_PX: f32 = 2.0;
+pub const SETTINGS_TEXT_ACTION_RADIUS_PX: f32 = RADIUS_XS_PX;
+pub const SETTINGS_TEXT_ACTION_H_PX: f32 = 18.0;
+pub const SETTINGS_TEXT_ACTION_FONT_PX: f32 = 12.0;
+pub const SETTINGS_TEXT_ACTION_LEADING_PX: f32 = 18.0;
+
+// ---- 模型卡的模型行（上游 ui-settings-models ModelsSection.module.css
+//      `.modelList` / `.modelEmpty` / `.modelEntry` / `.modelRow` / `.modelSummary*` /
+//      `.iconButton` / `.modelAdvanced` / `.modelField` / `.modelInputChoices` /
+//      `.modelReasoning` / `.addModelButton`；#167）----
+//
+// 行是四列网格 `minmax(0,1fr) minmax(0,1fr) 28px 28px`：前两列给摘要 /
+// ID + 显示名称两个字段，后两列是两枚 28×28 图标钮（模型选项 / 删除）。
+// gpui 没有 subgrid：行头用 flex（主区 flex_1 + 两枚定宽钮），展开体另起一行
+// 铺满。起点内距比其余三边宽（12 对 6）——字段文字落在卡边，图标钮的字形
+// 缩在各自的盒子里。
+pub const MODEL_LIST_GAP_PX: f32 = 12.0;
+// `.modelEmpty`：pad 12、1px l3 虚线、R-lg、三级字 12/18。
+pub const MODEL_EMPTY_PAD_PX: f32 = 12.0;
+pub const MODEL_EMPTY_RADIUS_PX: f32 = RADIUS_LG_PX;
+pub const MODEL_EMPTY_FONT_PX: f32 = 12.0;
+pub const MODEL_EMPTY_LEADING_PX: f32 = 18.0;
+// `.modelEntry`：0.5px l4、R-lg、pad(6,6,6,12)、列距 6。
+pub const MODEL_ENTRY_RADIUS_PX: f32 = RADIUS_LG_PX;
+pub const MODEL_ENTRY_PAD_TOP_PX: f32 = 6.0;
+pub const MODEL_ENTRY_PAD_RIGHT_PX: f32 = 6.0;
+pub const MODEL_ENTRY_PAD_BOTTOM_PX: f32 = 6.0;
+pub const MODEL_ENTRY_PAD_LEFT_PX: f32 = 12.0;
+pub const MODEL_ENTRY_GAP_PX: f32 = 6.0;
+/// 行尾两枚图标钮的列宽（`.iconButton` 的 28×28 + `--dsw-radius-sm`）。
+pub const MODEL_ROW_BUTTON_PX: f32 = 28.0;
+// `.modelSummary`：flex、gap 8、min-height 32、padding-left 10（摘要从 ID
+// 字段的文字处起，展开时 ID 不跳位）；ID 14/22 一级字（未命名 → 三级字）、
+// 显示名称 13/20 二级字。
+pub const MODEL_SUMMARY_GAP_PX: f32 = 8.0;
+pub const MODEL_SUMMARY_MIN_H_PX: f32 = 32.0;
+pub const MODEL_SUMMARY_PAD_LEFT_PX: f32 = 10.0;
+pub const MODEL_SUMMARY_ID_FONT_PX: f32 = 14.0;
+pub const MODEL_SUMMARY_ID_LEADING_PX: f32 = 22.0;
+pub const MODEL_SUMMARY_NAME_FONT_PX: f32 = 13.0;
+pub const MODEL_SUMMARY_NAME_LEADING_PX: f32 = 20.0;
+// `.modelAdvanced`：row-gap 16、pad(16,0,6)；`.modelField` gap 6；`.modelFieldLabel`
+// 12/18 三级字。
+pub const MODEL_ADVANCED_ROW_GAP_PX: f32 = 16.0;
+pub const MODEL_ADVANCED_PAD_TOP_PX: f32 = 16.0;
+pub const MODEL_ADVANCED_PAD_BOTTOM_PX: f32 = 6.0;
+pub const MODEL_FIELD_GAP_PX: f32 = 6.0;
+pub const MODEL_FIELD_LABEL_FONT_PX: f32 = 12.0;
+pub const MODEL_FIELD_LABEL_LEADING_PX: f32 = 18.0;
+// `.modelInputTypes legend { margin-bottom: 6 }`；`.modelInputChoices`：flex-wrap、
+// gap 16、min-height 32。
+pub const MODEL_INPUT_CHOICES_GAP_PX: f32 = 16.0;
+pub const MODEL_INPUT_CHOICES_MIN_H_PX: f32 = 32.0;
+// `.modelReasoning` gap 6；`.modelReasoningHead` gap 8、两端对齐。
+pub const MODEL_REASONING_GAP_PX: f32 = 6.0;
+pub const MODEL_REASONING_HEAD_GAP_PX: f32 = 8.0;
+// `.addModelButton`：h32、pad 0 10、0.5px l3、R-md、12/18 一级字、gap 6、
+// margin-top 4、贴起边（align-self: flex-start）；加号 14。
+pub const ADD_MODEL_BUTTON_H_PX: f32 = 32.0;
+pub const ADD_MODEL_BUTTON_PAD_X_PX: f32 = 10.0;
+pub const ADD_MODEL_BUTTON_RADIUS_PX: f32 = RADIUS_MD_PX;
+pub const ADD_MODEL_BUTTON_FONT_PX: f32 = 12.0;
+pub const ADD_MODEL_BUTTON_LEADING_PX: f32 = 18.0;
+pub const ADD_MODEL_BUTTON_GAP_PX: f32 = 6.0;
+pub const ADD_MODEL_BUTTON_MARGIN_TOP_PX: f32 = 4.0;
+pub const ADD_MODEL_BUTTON_ICON_PX: f32 = 14.0;
 // 上游 SettingsRoot `.header`：h54、pad(10,20,14,8)，`.actions` 与 `.close`
 // 之间 gap 8；`.close` 28×28 + `--dsw-radius-sm`（R8）。`settings.action` 槽是
 // `<Button variant="outline" size="sm">`（`SETTINGS_BUTTON_SM_*`）。
@@ -1121,6 +1196,77 @@ mod tests {
         assert_eq!(SELECT_CHIP_LEADING_PX, 20.0);
         assert_eq!(SELECT_CHIP_GAP_PX, 4.0);
         assert_eq!(SELECT_CHIP_CHEVRON_PX, 12.0);
+    }
+
+    /// 模型卡的折叠节头与模型行（#167 按 `FoldSection` / `ModelRow` 现行 CSS
+    /// 钉的一组标尺），并锁几条跨规则的合成关系。
+    #[test]
+    fn model_fold_head_and_rows_match_upstream() {
+        // `.foldHead`：gap 4px 8px（取 8）、min-height 28；`.foldActions` gap 4
+        assert_eq!(SETTINGS_FOLD_HEAD_GAP_PX, 8.0);
+        assert_eq!(SETTINGS_FOLD_ACTIONS_GAP_PX, 4.0);
+        assert_eq!(SETTINGS_FOLD_HEAD_MIN_H_PX, 28.0);
+        // `.foldMeta` 12/18 与 `.textAction` 12/18 同基线；文字钮盒高 = 行高
+        assert_eq!(SETTINGS_FOLD_META_FONT_PX, 12.0);
+        assert_eq!(SETTINGS_FOLD_META_LEADING_PX, 18.0);
+        assert_eq!(SETTINGS_TEXT_ACTION_PAD_X_PX, 2.0);
+        assert_eq!(SETTINGS_TEXT_ACTION_RADIUS_PX, RADIUS_XS_PX);
+        assert_eq!(SETTINGS_TEXT_ACTION_H_PX, SETTINGS_TEXT_ACTION_LEADING_PX);
+        assert_eq!(SETTINGS_TEXT_ACTION_FONT_PX, SETTINGS_FOLD_META_FONT_PX);
+        assert_eq!(SETTINGS_TEXT_ACTION_LEADING_PX, SETTINGS_FOLD_META_LEADING_PX);
+        // 头行放得下触发器（24）与 outline-sm 获取钮（28）：都不超过最小高
+        assert!(SETTINGS_FOLD_TOGGLE_H_PX <= SETTINGS_FOLD_HEAD_MIN_H_PX);
+        assert_eq!(SETTINGS_BUTTON_SM_H_PX, SETTINGS_FOLD_HEAD_MIN_H_PX);
+        // `.modelList` gap 12 = `.foldBody` gap 12
+        assert_eq!(MODEL_LIST_GAP_PX, SETTINGS_FOLD_GAP_PX);
+        assert_eq!(MODEL_EMPTY_PAD_PX, 12.0);
+        assert_eq!(MODEL_EMPTY_RADIUS_PX, RADIUS_LG_PX);
+        assert_eq!(MODEL_EMPTY_RADIUS_PX, 16.0);
+        assert_eq!(MODEL_EMPTY_FONT_PX, 12.0);
+        assert_eq!(MODEL_EMPTY_LEADING_PX, 18.0);
+        // `.modelEntry`：R-lg、pad(6,6,6,12)、列距 6——起点内距是其余三边的两倍
+        assert_eq!(MODEL_ENTRY_RADIUS_PX, RADIUS_LG_PX);
+        assert_eq!(MODEL_ENTRY_PAD_TOP_PX, 6.0);
+        assert_eq!(MODEL_ENTRY_PAD_RIGHT_PX, 6.0);
+        assert_eq!(MODEL_ENTRY_PAD_BOTTOM_PX, 6.0);
+        assert_eq!(MODEL_ENTRY_PAD_LEFT_PX, 12.0);
+        assert_eq!(MODEL_ENTRY_PAD_LEFT_PX, MODEL_ENTRY_PAD_RIGHT_PX * 2.0);
+        assert_eq!(MODEL_ENTRY_GAP_PX, 6.0);
+        // 行尾两枚图标钮 = `.iconButton` 的 28×28（不是 36，也不是圆）
+        assert_eq!(MODEL_ROW_BUTTON_PX, ICON_BUTTON_SIZE_PX);
+        assert_eq!(MODEL_ROW_BUTTON_PX, 28.0);
+        assert_eq!(ICON_BUTTON_RADIUS_PX, RADIUS_SM_PX);
+        // `.modelSummary`：gap 8、min-height 32、padding-left 10；ID 14/22、名称 13/20
+        assert_eq!(MODEL_SUMMARY_GAP_PX, 8.0);
+        assert_eq!(MODEL_SUMMARY_MIN_H_PX, 32.0);
+        assert_eq!(MODEL_SUMMARY_PAD_LEFT_PX, 10.0);
+        assert_eq!(MODEL_SUMMARY_ID_FONT_PX, 14.0);
+        assert_eq!(MODEL_SUMMARY_ID_LEADING_PX, 22.0);
+        assert_eq!(MODEL_SUMMARY_NAME_FONT_PX, 13.0);
+        assert_eq!(MODEL_SUMMARY_NAME_LEADING_PX, 20.0);
+        // 折叠行（摘要 32 + 上下 6 + 描边）与展开行（输入框 32 + 同内距）同高
+        assert_eq!(MODEL_SUMMARY_MIN_H_PX, ADD_MODEL_BUTTON_H_PX);
+        // `.modelAdvanced`：row-gap 16、pad(16,0,6)；`.modelField` gap 6
+        assert_eq!(MODEL_ADVANCED_ROW_GAP_PX, 16.0);
+        assert_eq!(MODEL_ADVANCED_PAD_TOP_PX, 16.0);
+        assert_eq!(MODEL_ADVANCED_PAD_BOTTOM_PX, 6.0);
+        assert_eq!(MODEL_FIELD_GAP_PX, 6.0);
+        assert_eq!(MODEL_FIELD_LABEL_FONT_PX, 12.0);
+        assert_eq!(MODEL_FIELD_LABEL_LEADING_PX, 18.0);
+        assert_eq!(MODEL_INPUT_CHOICES_GAP_PX, 16.0);
+        assert_eq!(MODEL_INPUT_CHOICES_MIN_H_PX, 32.0);
+        assert_eq!(MODEL_REASONING_GAP_PX, 6.0);
+        assert_eq!(MODEL_REASONING_HEAD_GAP_PX, 8.0);
+        // `.addModelButton`：h32、pad 0 10、R-md、12/18、gap 6、mt 4、加号 14
+        assert_eq!(ADD_MODEL_BUTTON_H_PX, 32.0);
+        assert_eq!(ADD_MODEL_BUTTON_PAD_X_PX, 10.0);
+        assert_eq!(ADD_MODEL_BUTTON_RADIUS_PX, RADIUS_MD_PX);
+        assert_eq!(ADD_MODEL_BUTTON_RADIUS_PX, 12.0);
+        assert_eq!(ADD_MODEL_BUTTON_FONT_PX, 12.0);
+        assert_eq!(ADD_MODEL_BUTTON_LEADING_PX, 18.0);
+        assert_eq!(ADD_MODEL_BUTTON_GAP_PX, 6.0);
+        assert_eq!(ADD_MODEL_BUTTON_MARGIN_TOP_PX, 4.0);
+        assert_eq!(ADD_MODEL_BUTTON_ICON_PX, 14.0);
     }
 
     /// 设置左轨：标题文字内缩 24、格子内缩 12、标题行 24 + 8 下距、

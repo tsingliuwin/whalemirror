@@ -676,6 +676,25 @@ pub(crate) const PROVIDER_CATALOG: &[ProviderCatalogEntry] = &[
     ProviderCatalogEntry { id: "zai", name: "ZAI", base_url: "", model: "" },
 ];
 
+/// 目录项的默认模型表（`None` = 不在目录里；见
+/// [`dsh_gpui::provider_cards::catalog_default_models`]）。
+fn catalog_default_models(provider: &str) -> Option<Vec<String>> {
+    dsh_gpui::provider_cards::catalog_default_models(
+        PROVIDER_CATALOG.iter().map(|e| (e.id, e.model)),
+        provider,
+    )
+}
+
+/// 编辑卡「模型」节是否已脱离继承（见
+/// [`dsh_gpui::provider_cards::models_customized`]）。
+fn models_customized(provider: &str, persisted: &[CustomModel]) -> bool {
+    let persisted_ids: Vec<String> = persisted.iter().map(|m| m.id.clone()).collect();
+    dsh_gpui::provider_cards::models_customized(
+        catalog_default_models(provider).as_deref(),
+        &persisted_ids,
+    )
+}
+
 /// 工作区（web workspace.json 的 tables.workspaces 行；读写面见
 /// [`dsh_gpui::workspace_store`]——v2 `path` 行与 v3 `defaultEnvironmentId` 行）。
 pub(crate) type WorkspaceInfo = dsh_gpui::workspace_store::WorkspaceInfo;
@@ -2409,18 +2428,30 @@ fn dock_tree_row(
 /// 行内四个可编辑框（id/名称/上下文/最大输出）+ 推理档声明草稿 +
 /// 输入模态草稿。官方行展开即编辑这些；rustdsh 以展开体承载。
 /// 行输入池的实体构造（InputState::new 需 window + 预填值；池只在点击
-/// 处理器里重建，window 可用）。
+/// 处理器里重建，window 可用）。占位符随实体建（官方 `InputState::placeholder`）。
 fn text_row_input(
     seed: String,
+    placeholder: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> Entity<InputState> {
     cx.new(|cx| {
-        let mut st = InputState::new(window, cx);
+        let mut st = InputState::new(window, cx).placeholder(placeholder);
         st.set_value(seed, window, cx);
         st
     })
 }
+
+/// 容量字段没有自己的值时的占位（web `capacityPlaceholder`）：目录兜底得到的数
+/// 写成短格式，没有就提示「使用提供商默认值」。
+fn capacity_placeholder(provider: Option<&str>, model: &str) -> String {
+    provider
+        .and_then(|provider| dsh_gpui::capacity::resolve_capacity("", provider, model))
+        .map(dsh_gpui::capacity::format_capacity)
+        .unwrap_or_else(|| CAPACITY_UNSET.to_string())
+}
+
+const CAPACITY_UNSET: &str = "使用提供商默认值";
 
 pub(crate) struct EditModelRow {
     pub(crate) id_in: Entity<InputState>,
@@ -2432,6 +2463,93 @@ pub(crate) struct EditModelRow {
     pub(crate) reason_in: Entity<InputState>,
     /// 输入模态草稿（"text"/"image"；文本恒在——官方文本框禁用勾选）
     pub(crate) modalities: Vec<String>,
+}
+
+/// 模型行草稿所在的那张卡：编辑卡（保存时写回）与「添加自定义提供方」卡
+/// （创建时写盘）共用同一套行与操作。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ModelRowScope {
+    Edit,
+    Declare,
+}
+
+/// 一行空白草稿（「添加模型」）。`provider` 给容量占位查目录兜底。
+fn blank_model_row(
+    provider: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> EditModelRow {
+    EditModelRow {
+        id_in: text_row_input(String::new(), "模型 ID", window, cx),
+        name_in: text_row_input(String::new(), "显示名称", window, cx),
+        ctx_in: text_row_input(String::new(), capacity_placeholder(provider, ""), window, cx),
+        max_in: text_row_input(String::new(), CAPACITY_UNSET, window, cx),
+        reason_in: text_row_input(String::new(), "off,low,medium,high", window, cx),
+        modalities: vec!["text".to_string()],
+    }
+}
+
+/// 一行来自端点列举的草稿（「获取可用模型」采纳）：名称与容量随行带入。
+fn row_from_discovered(
+    m: &dsh_llm_deepseek::DiscoveredModel,
+    provider: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> EditModelRow {
+    EditModelRow {
+        id_in: text_row_input(m.id.clone(), "模型 ID", window, cx),
+        name_in: text_row_input(m.name.clone(), "显示名称", window, cx),
+        ctx_in: text_row_input(
+            m.context_window.map(fmt_capacity).unwrap_or_default(),
+            capacity_placeholder(provider, &m.id),
+            window,
+            cx,
+        ),
+        max_in: text_row_input(
+            m.max_tokens.map(fmt_capacity).unwrap_or_default(),
+            CAPACITY_UNSET,
+            window,
+            cx,
+        ),
+        reason_in: text_row_input(String::new(), "off,low,medium,high", window, cx),
+        modalities: vec!["text".to_string()],
+    }
+}
+
+/// 一行草稿 → 落盘字段；没有 ID 的行返回 `None`（容量归一、推理声明合法性等
+/// 取舍见 [`dsh_gpui::provider_cards::model_record`]）。
+fn model_record_from_row(
+    row: &EditModelRow,
+    cx: &App,
+) -> Option<dsh_gpui::provider_cards::ModelRecord> {
+    let text = |input: &Entity<InputState>| input.read_with(cx, |s, _| s.value().trim().to_string());
+    dsh_gpui::provider_cards::model_record(
+        text(&row.id_in),
+        text(&row.name_in),
+        text(&row.ctx_in),
+        text(&row.max_in),
+        text(&row.reason_in),
+        row.modalities.clone(),
+    )
+}
+
+/// 草稿行 → 模型表：没有 ID 的行跳过，重复 ID 只留第一行。
+fn models_from_rows(rows: &[EditModelRow], cx: &App) -> Vec<CustomModel> {
+    dsh_gpui::provider_cards::model_records(rows.iter().map(|row| model_record_from_row(row, cx)))
+        .into_iter()
+        .map(custom_model)
+        .collect()
+}
+
+fn custom_model(record: dsh_gpui::provider_cards::ModelRecord) -> CustomModel {
+    CustomModel {
+        id: record.id,
+        display_name: record.display_name,
+        context_window: record.context_window,
+        max_tokens: record.max_tokens,
+        reasoning_efforts: record.reasoning_efforts,
+        modalities: record.modalities,
+    }
 }
 
 pub(crate) struct AppView {
@@ -2613,28 +2731,33 @@ pub(crate) struct AppView {
     adopt_pick: usize,
     adopt_customized_open: bool,
     edit_customized_open: bool,
+    /// 编辑卡「模型」折叠节是否展开（web `useModelRows` 的 `listOpen`，默认
+    /// 开）。与「高级设置」各自开合——现行 web 是两节并列，模型目录不在
+    /// 「自定义设置」的折叠体里。
+    edit_models_open: bool,
+    /// 编辑卡的模型表是否已脱离目录默认（web `overridden` = 用户层拥有
+    /// `models` 数组）：开卡时按已存模型 ID 与目录默认比对；手写声明（目录
+    /// 外）的提供方没有可继承的目录，恒为真。行有增删或采纳候选即置真，
+    /// 「恢复默认」置假。决定头行的「已自定义」+「恢复默认」。
+    edit_models_customized: bool,
     editing_provider: Option<String>,
-    /// 正在编辑容量的模型行 `(provider, model)`。上游把容量当 provider 声明
-    /// 的元数据；探测拿不到时由用户手填（#95 选项③）。
-    model_capacity_edit: Option<(String, String)>,
-    /// 容量编辑行共用的输入框（同一时刻只编辑一行）。
-    model_capacity_input: Entity<InputState>,
-    /// reasoning 档位声明输入框（`off,low,medium,high`；空 = 未声明）。
-    reasoning_wire_input: Entity<InputState>,
     /// 待删除确认（web deleteDialog：删除前弹确认）。
     confirm_delete: Option<String>,
     /// 「创建提供方」的失败原因（web 卡内 error 行）。
     declare_error: Option<String>,
+    /// 上次「创建提供方」因没有模型被拒（web `reported('models')`）：模型节
+    /// 头下出 `customNeedsModels`，直到列表里有了模型。
+    declare_models_missing: bool,
     // adopt 卡输入
     adopt_key: Entity<InputState>,
     adopt_base: Entity<InputState>,
-    // declare（自定义提供方）卡：已添加的模型行
-    dc_models: Vec<String>,
+    // declare（自定义提供方）卡：模型行草稿（与编辑卡同一套行；创建时写盘）
+    dc_model_rows: Vec<EditModelRow>,
+    dc_row_open: std::collections::HashSet<usize>,
     dc_route: Entity<InputState>,
     dc_name: Entity<InputState>,
     dc_base: Entity<InputState>,
     dc_key: Entity<InputState>,
-    dc_new_model: Entity<InputState>,
     // 编辑卡输入
     edit_key: Entity<InputState>,
     edit_base: Entity<InputState>,
@@ -2660,8 +2783,12 @@ pub(crate) struct AppView {
     /// （InputState::new 需要 window，渲染期不能建实体）。官方蓝本：每行
     /// 两个可编辑框 + 展开体（上下文/最大输出/输入类型/推理等级）。
     edit_model_rows: Vec<EditModelRow>,
-    /// 展开中的行下标（官方 chevron 逐行展开；开卡清空）
+    /// 展开中的行下标（官方 chevron 逐行展开；开卡清空；没有 ID 的新行默认展开）
     edit_row_open: std::collections::HashSet<usize>,
+    /// 指针悬停中的折叠模型行 `(是否声明卡, 行下标)`（web
+    /// `.modelEntry:has(.modelSummary:hover)` 给整行铺 hover 底——gpui 的
+    /// `hover` 样式只作用于自身，经状态落到行壳上）。
+    hover_model_row: Option<(bool, usize)>,
     // 获取可用模型（web ModelListEditor 的 fetch 流程；rc.1 master 语义）。
     // target 同时是弹层开关；pending/error 记归属卡（web 两卡各有本地状态，
     // rustdsh 共享一份）；picked 初始 = 全部候选减已配置行。
@@ -2824,10 +2951,7 @@ impl AppView {
         dc_name: Entity<InputState>,
         dc_base: Entity<InputState>,
         dc_key: Entity<InputState>,
-        dc_new_model: Entity<InputState>,
         edit_key: Entity<InputState>,
-        model_capacity_input: Entity<InputState>,
-        reasoning_wire_input: Entity<InputState>,
         edit_base: Entity<InputState>,
         fetch_query: Entity<InputState>,
         web_search_key_input: Entity<InputState>,
@@ -2996,10 +3120,10 @@ impl AppView {
         pending_fallback_titles,
         edit_protocol: "openai-completions",
         dc_protocol: "openai-completions",
-        edit_model_rows: Vec::new(),
-        edit_row_open: std::collections::HashSet::new(),
-        todos: Vec::new(),
-        goal_store: Arc::clone(&goal_store),
+            edit_model_rows: Vec::new(),
+            edit_row_open: std::collections::HashSet::new(),
+            todos: Vec::new(),
+            goal_store: Arc::clone(&goal_store),
         schedule: Arc::clone(&schedule),
         todos_collapsed: true,
             plan_review_tx: None,
@@ -3026,23 +3150,24 @@ impl AppView {
             adding: AddingMode::None,
             adopt_pick: 0,
             adopt_customized_open: false,
-            edit_customized_open: true,
+            edit_customized_open: false,
+            edit_models_open: true,
+            edit_models_customized: false,
             editing_provider: None,
-            model_capacity_edit: None,
-            model_capacity_input,
-            reasoning_wire_input,
             confirm_delete: None,
             declare_error: None,
+            declare_models_missing: false,
             adopt_key,
             adopt_base,
-            dc_models: Vec::new(),
+            dc_model_rows: Vec::new(),
+            dc_row_open: std::collections::HashSet::new(),
             dc_route,
             dc_name,
             dc_base,
             dc_key,
-            dc_new_model,
             edit_key,
             edit_base,
+            hover_model_row: None,
             fetch_target: None,
             fetch_pending: None,
             fetch_error: None,
@@ -7722,19 +7847,23 @@ impl AppView {
         let key = self.dc_key.read_with(cx, |s, _| s.value().trim().to_string());
         let name = self.dc_name.read_with(cx, |s, _| s.value().trim().to_string());
         if route.is_empty() {
-            return Err("以小写字母开头的标识，在请求中唯一标识该提供方，并用于派生凭据名。".into());
+            // web：空 ID 不是一个合法 ID，被拒的创建用同一句话报它（customRouteInvalid）
+            return Err("需以小写字母开头，之后可用小写字母、数字和短横线。".into());
         }
         if !valid_route_id(&route) {
             return Err("需以小写字母开头，之后可用小写字母、数字和短横线。".into());
         }
         if self.settings.providers.iter().any(|p| p.id == route) || route == "deepseek" {
-            return Err("已有提供方使用了这个 ID。".into());
+            return Err("已有提供商使用了这个 ID。".into());
         }
         if base.is_empty() {
-            return Err("自定义提供方需要填写 API 地址。".into());
+            return Err("自定义模型 API 需要填写 API 地址。".into());
         }
-        if self.dc_models.is_empty() {
-            return Err("自定义提供方至少需要一个模型。".into());
+        let models = self.declare_models(cx);
+        // 缺模型的原因不在这里出文字：它由模型节头下的说明行给（web
+        // `listFailure` = `customNeedsModels`），空串 = 「已由别处说明」。
+        if models.is_empty() {
+            return Err(String::new());
         }
         let provider = CustomProvider {
             id: route,
@@ -7742,18 +7871,7 @@ impl AppView {
             base_url: base,
             api_key: key,
             protocol: protocol_wire(self.dc_protocol).to_string(),
-            models: self
-                .dc_models
-                .iter()
-                .map(|id| CustomModel {
-                    id: id.clone(),
-                    display_name: String::new(),
-                    context_window: String::new(),
-                    max_tokens: String::new(),
-                    reasoning_efforts: None,
-                    modalities: Vec::new(),
-                })
-                .collect(),
+            models,
         };
         self.register_custom(&provider);
         self.settings.providers.push(provider);
@@ -7761,6 +7879,11 @@ impl AppView {
         self.dc_protocol = "openai-completions";
         self.persist_settings();
         Ok(())
+    }
+
+    /// 「添加自定义提供方」卡的模型行草稿 → 模型表（创建时写盘）。
+    fn declare_models(&self, cx: &App) -> Vec<CustomModel> {
+        models_from_rows(&self.dc_model_rows, cx)
     }
 
     /// 注册一个自定义提供方的 adapter（按 `protocol` 分派线协议；
@@ -7780,12 +7903,134 @@ impl AppView {
         let _ = self.llm.register_adapter(&[p.id.clone()], adapter);
     }
 
-    /// 向 declare 卡追加一行模型（查重）。
-    fn dc_push_model(&mut self, cx: &mut Context<Self>) {
-        let id = self.dc_new_model.read_with(cx, |s, _| s.value().trim().to_string());
-        if !id.is_empty() && !self.dc_models.contains(&id) {
-            self.dc_models.push(id);
+    // --- 模型行草稿池（编辑卡 / 「添加自定义提供方」卡共用；web useModelRows）---
+
+    fn model_rows(&self, scope: ModelRowScope) -> &Vec<EditModelRow> {
+        match scope {
+            ModelRowScope::Edit => &self.edit_model_rows,
+            ModelRowScope::Declare => &self.dc_model_rows,
         }
+    }
+
+    fn model_rows_mut(&mut self, scope: ModelRowScope) -> &mut Vec<EditModelRow> {
+        match scope {
+            ModelRowScope::Edit => &mut self.edit_model_rows,
+            ModelRowScope::Declare => &mut self.dc_model_rows,
+        }
+    }
+
+    fn model_rows_open(&self, scope: ModelRowScope) -> &std::collections::HashSet<usize> {
+        match scope {
+            ModelRowScope::Edit => &self.edit_row_open,
+            ModelRowScope::Declare => &self.dc_row_open,
+        }
+    }
+
+    fn model_rows_open_mut(&mut self, scope: ModelRowScope) -> &mut std::collections::HashSet<usize> {
+        match scope {
+            ModelRowScope::Edit => &mut self.edit_row_open,
+            ModelRowScope::Declare => &mut self.dc_row_open,
+        }
+    }
+
+    /// 某张卡里是否已有一行带着这个模型 ID（按去空白后的字面比）。
+    fn model_rows_have(&self, scope: ModelRowScope, id: &str, cx: &App) -> bool {
+        self.model_rows(scope)
+            .iter()
+            .any(|r| r.id_in.read_with(cx, |s, _| s.value().trim() == id))
+    }
+
+    /// 行开合（web `rowState.toggle`）。
+    fn model_row_toggle(&mut self, scope: ModelRowScope, ix: usize, cx: &mut Context<Self>) {
+        let open = self.model_rows_open_mut(scope);
+        if !open.remove(&ix) {
+            open.insert(ix);
+        }
+        // 摘要在展开时卸载，「离开」事件不一定送到——悬停态随手清掉
+        self.hover_model_row = None;
+        cx.notify();
+    }
+
+    /// 折叠行的悬停态（整行铺 hover 底）；离开时清掉。
+    fn model_row_hover(
+        &mut self,
+        scope: ModelRowScope,
+        ix: usize,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let next = hovered.then_some((scope == ModelRowScope::Declare, ix));
+        if self.hover_model_row != next {
+            self.hover_model_row = next;
+            cx.notify();
+        }
+    }
+
+    /// 「添加模型」：追加一行空白草稿——没有 ID 的行默认展开（web
+    /// `useModelRows` 的 `unnamed`），其余行默认折叠。保存时随卡统一写回。
+    fn model_row_add(&mut self, scope: ModelRowScope, window: &mut Window, cx: &mut Context<Self>) {
+        // 编辑卡的行知道自己是哪个提供方的（容量占位查它的目录兜底）；声明卡还没有
+        let provider = match scope {
+            ModelRowScope::Edit => self.editing_provider.clone(),
+            ModelRowScope::Declare => None,
+        };
+        let row = blank_model_row(provider.as_deref(), window, cx);
+        self.model_rows_mut(scope).push(row);
+        let ix = self.model_rows(scope).len() - 1;
+        self.model_rows_open_mut(scope).insert(ix);
+        if scope == ModelRowScope::Edit {
+            self.edit_models_customized = true;
+        }
+        cx.notify();
+    }
+
+    /// 删除一行（池级草稿；至少保留一行——pi-ai 拒绝零模型提供方）。
+    fn model_row_remove(&mut self, scope: ModelRowScope, ix: usize, cx: &mut Context<Self>) {
+        let rows = self.model_rows_mut(scope);
+        if rows.len() <= 1 {
+            self.pending_toasts.push("至少保留一个模型".into());
+            cx.notify();
+            return;
+        }
+        if ix < rows.len() {
+            rows.remove(ix);
+        }
+        self.hover_model_row = None;
+        // 之后的行各上移一位，展开态跟着行走
+        let open = self.model_rows_open_mut(scope);
+        *open = open.iter().filter(|at| **at != ix).map(|at| if *at > ix { at - 1 } else { *at }).collect();
+        if scope == ModelRowScope::Edit {
+            self.edit_models_customized = true;
+        }
+        cx.notify();
+    }
+
+    /// 行展开「输入类型」的「图片」勾选：切换 modalities 草稿里的 "image"
+    /// （文本恒在——官方文本框在只剩它时禁用，rustdsh 一律恒选）。
+    fn model_row_toggle_image(&mut self, scope: ModelRowScope, ix: usize, cx: &mut Context<Self>) {
+        let Some(row) = self.model_rows_mut(scope).get_mut(ix) else { return };
+        if let Some(pos) = row.modalities.iter().position(|m| m == "image") {
+            row.modalities.remove(pos);
+        } else {
+            row.modalities.push("image".to_string());
+        }
+        cx.notify();
+    }
+
+    /// 行展开「推理等级」开关：开 = 写入默认档声明（上游同语义：开关打开
+    /// 写入 `off,low,medium,high`）；关 = 清空（未声明）。
+    fn model_row_toggle_reasoning(
+        &mut self,
+        scope: ModelRowScope,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.model_rows_mut(scope).get_mut(ix) else { return };
+        let on = row.reason_in.read_with(cx, |s, _| s.value().trim().is_empty());
+        let seed = if on { "off,low,medium,high".to_string() } else { String::new() };
+        row.reason_in.update(cx, |s, cx| s.set_value(seed, window, cx));
+        cx.notify();
     }
 
     // --- 获取可用模型（web ModelListEditor 的 fetch 流程） -------------------
@@ -7858,7 +8103,16 @@ impl AppView {
                         // 已配置行默认不勾选（web：勾选采纳不会悄悄改写
                         // 用户已调过的容量），其余候选默认全勾。
                         let known: Vec<String> = match &target {
-                            FetchTarget::Declare => v.dc_models.clone(),
+                            FetchTarget::Declare => v
+                                .dc_model_rows
+                                .iter()
+                                .filter_map(|r| {
+                                    r.id_in.read_with(cx, |s, _| {
+                                        let t = s.value().trim().to_string();
+                                        (!t.is_empty()).then_some(t)
+                                    })
+                                })
+                                .collect(),
                             FetchTarget::Edit(id) => {
                                 // 编辑态以行池草稿为准（采纳写池不直写盘）
                                 if v.editing_provider.as_deref() == Some(id.as_str()) {
@@ -7948,7 +8202,7 @@ impl AppView {
     }
 
     /// 采纳勾选（web adoptPicked）：已调过的行以 id 胜出；勾选的候选各自
-    /// 成行，端点披露的容量随行保留。
+    /// 成行（折叠态），端点披露的容量随行带入。
     fn fetch_adopt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.fetch_target.clone() else { return };
         let picked: Vec<dsh_llm_deepseek::DiscoveredModel> = self
@@ -7959,9 +8213,9 @@ impl AppView {
             .collect();
         match target {
             FetchTarget::Declare => {
-                for m in picked {
-                    if !self.dc_models.contains(&m.id) {
-                        self.dc_models.push(m.id);
+                for m in &picked {
+                    if !self.model_rows_have(ModelRowScope::Declare, &m.id, cx) {
+                        self.dc_model_rows.push(row_from_discovered(m, None, window, cx));
                     }
                 }
             }
@@ -7970,7 +8224,7 @@ impl AppView {
                 // 空字段——用户手调过的容量不被探测悄悄改写（官方「勾选采纳
                 // 不会改写已调过的容量」）。
                 if self.editing_provider.as_deref() == Some(id.as_str()) {
-                    for m in picked {
+                    for m in &picked {
                         let existing = self.edit_model_rows.iter_mut().find(|r| {
                             r.id_in.read_with(cx, |s, _| s.value().trim() == m.id)
                         });
@@ -7995,23 +8249,13 @@ impl AppView {
                                     row.name_in.update(cx, |s, cx| s.set_value(v, window, cx));
                                 }
                             }
-                            None => self.edit_model_rows.push(EditModelRow {
-                                id_in: text_row_input(m.id.clone(), window, cx),
-                                name_in: text_row_input(m.name.clone(), window, cx),
-                                ctx_in: text_row_input(
-                                    m.context_window.map(fmt_capacity).unwrap_or_default(),
-                                    window,
-                                    cx,
-                                ),
-                                max_in: text_row_input(
-                                    m.max_tokens.map(fmt_capacity).unwrap_or_default(),
-                                    window,
-                                    cx,
-                                ),
-                                reason_in: text_row_input(String::new(), window, cx),
-                                modalities: vec!["text".to_string()],
-                            }),
+                            None => self
+                                .edit_model_rows
+                                .push(row_from_discovered(m, Some(id.as_str()), window, cx)),
                         }
+                    }
+                    if !picked.is_empty() {
+                        self.edit_models_customized = true;
                     }
                     cx.notify();
                     return;
@@ -8047,53 +8291,47 @@ impl AppView {
         }
     }
 
-
-    /// 提交容量编辑行：写回 `settings.providers` 对应模型行并落盘。
-    /// 空值 = 清除声明（回落到目录兜底）；不可解析的值也按清除处理，
-    /// 避免脏字符串进磁盘。
-    fn commit_model_capacity(&mut self, cx: &Context<Self>) {
-        let Some((provider, model)) = self.model_capacity_edit.clone() else { return };
-        let raw = self
-            .model_capacity_input
-            .read_with(cx, |s, _| s.value().trim().to_string());
-        let normalized = dsh_gpui::capacity::normalize_capacity(&raw).unwrap_or_default();
-        if let Some(p) = self.settings.providers.iter_mut().find(|p| p.id == provider) {
-            if let Some(row) = p.models.iter_mut().find(|m| m.id == model) {
-                row.context_window = normalized;
-            }
-        }
-        self.model_capacity_edit = None;
-        self.persist_settings();
-    }
-
     /// 编辑卡开卡（统一入口，点击处理器有 window）：置编辑目标 + 全部
-    /// 预填（密钥留空=不改、显示名称、API 地址、首行容量、推理档）+ 按当前
-    /// 模型行重建行输入池（官方蓝本：每行 id/显示名称两个可编辑框）。
+    /// 预填（密钥留空=不改、显示名称、API 地址）+ 按当前模型行重建行输入池
+    /// （官方蓝本：每行 id/显示名称两个可编辑框，默认折叠）。
     fn edit_begin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.editing_provider = Some(id.to_string());
         self.adding = AddingMode::None;
+        // 输入实体是各张卡共用的一套：先清空。DeepSeek 不在 `settings.providers`
+        // 里，走不到下面的预填——原先它卡上的「API 地址」留着上一张卡的值。
+        self.edit_key.update(cx, |s, cx| s.set_value("", window, cx));
+        self.edit_base.update(cx, |s, cx| s.set_value("", window, cx));
+        self.edit_name_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.edit_model_rows.clear();
+        self.edit_row_open.clear();
+        self.hover_model_row = None;
+        // 两节的开合是每张卡自己的状态（web 组件实例里的 useState）：开卡回默认
+        self.edit_models_open = true;
+        self.edit_customized_open = false;
+        self.edit_models_customized = false;
         let Some(p) = self.settings.providers.iter().find(|p| p.id == id) else {
+            cx.notify();
             return;
         };
-        self.edit_key.update(cx, |s, cx| s.set_value("", window, cx));
-        self.edit_name_input
-            .update(cx, |s, cx| s.set_value(p.name.clone(), window, cx));
-        self.edit_base
-            .update(cx, |s, cx| s.set_value(p.base_url.clone(), window, cx));
-        self.edit_protocol = protocol_wire(&p.protocol);
         self.edit_model_rows = p
             .models
             .iter()
             .map(|m| EditModelRow {
-                id_in: text_row_input(m.id.clone(), window, cx),
-                name_in: text_row_input(m.display_name.clone(), window, cx),
-                ctx_in: text_row_input(m.context_window.clone(), window, cx),
-                max_in: text_row_input(m.max_tokens.clone(), window, cx),
+                id_in: text_row_input(m.id.clone(), "模型 ID", window, cx),
+                name_in: text_row_input(m.display_name.clone(), "显示名称", window, cx),
+                ctx_in: text_row_input(
+                    m.context_window.clone(),
+                    capacity_placeholder(Some(p.id.as_str()), &m.id),
+                    window,
+                    cx,
+                ),
+                max_in: text_row_input(m.max_tokens.clone(), CAPACITY_UNSET, window, cx),
                 reason_in: text_row_input(
                     m.reasoning_efforts
                         .as_ref()
                         .map(|e| dsh_gpui::reasoning_efforts::format_declaration(e))
                         .unwrap_or_default(),
+                    "off,low,medium,high",
                     window,
                     cx,
                 ),
@@ -8104,51 +8342,35 @@ impl AppView {
                 },
             })
             .collect();
-        self.edit_row_open.clear();
+        self.edit_name_input
+            .update(cx, |s, cx| s.set_value(p.name.clone(), window, cx));
+        self.edit_base
+            .update(cx, |s, cx| s.set_value(p.base_url.clone(), window, cx));
+        self.edit_protocol = protocol_wire(&p.protocol);
+        self.edit_models_customized = models_customized(id, &p.models);
         cx.notify();
     }
 
-    /// 编辑卡「恢复默认模型」：目录内置提供方回单行目录默认；无目录的
-    /// 自定义提供方如实提示（官方行为=恢复 pi-ai 内建目录）。
+    /// 编辑卡「恢复默认」（web `rowState.reset()` + `onReset`）：目录内置提供方
+    /// 回到目录默认行（折叠态）；无目录的手写声明提供方如实提示——官方行为
+    /// 是恢复 pi-ai 内建目录，本仓没有那份目录。
     fn edit_reset_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.editing_provider.clone() else { return };
-        let entry = PROVIDER_CATALOG.iter().find(|e| e.id == id);
-        let Some(entry) = entry else {
+        let Some(entry) = PROVIDER_CATALOG.iter().find(|e| e.id == id) else {
             self.pending_toasts.push("该提供方没有内置默认模型目录".into());
             cx.notify();
             return;
         };
-        self.edit_model_rows = vec![EditModelRow {
-            id_in: text_row_input(entry.model.to_string(), window, cx),
-            name_in: text_row_input(String::new(), window, cx),
-            ctx_in: text_row_input(String::new(), window, cx),
-            max_in: text_row_input(String::new(), window, cx),
-            reason_in: text_row_input(String::new(), window, cx),
-            modalities: vec!["text".to_string()],
-        }];
-        self.edit_row_open.clear();
-        cx.notify();
-    }
-
-    /// 编辑卡行展开「推理等级」开关：开 = 写入默认档声明（上游同语义：
-    /// 开关打开写入 `off,low,medium,high`）；关 = 清空（未声明）。
-    fn edit_toggle_row_reasoning(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.edit_model_rows.get_mut(ix) else { return };
-        let on = row.reason_in.read_with(cx, |s, _| s.value().trim().is_empty());
-        let seed = if on { "off,low,medium,high".to_string() } else { String::new() };
-        row.reason_in.update(cx, |s, cx| s.set_value(seed, window, cx));
-        cx.notify();
-    }
-
-    /// 编辑卡行展开「输入类型」复选框：文本恒选（文本框禁用态）；图片
-    /// 勾选切换 modalities 草稿里的 "image"。
-    fn edit_toggle_row_image(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.edit_model_rows.get_mut(ix) else { return };
-        if let Some(pos) = row.modalities.iter().position(|m| m == "image") {
-            row.modalities.remove(pos);
+        self.edit_model_rows = if entry.model.is_empty() {
+            Vec::new()
         } else {
-            row.modalities.push("image".to_string());
-        }
+            let row = blank_model_row(Some(id.as_str()), window, cx);
+            row.id_in.update(cx, |s, cx| s.set_value(entry.model.to_string(), window, cx));
+            vec![row]
+        };
+        self.edit_row_open.clear();
+        self.edit_models_open = true;
+        self.edit_models_customized = false;
         cx.notify();
     }
 
@@ -8179,75 +8401,17 @@ impl AppView {
         cx.notify();
     }
 
-    /// 编辑卡「＋添加模型」：追加一行空白可编辑行（官方蓝本：行即草稿，
-    /// 保存时统一写回——不是即时落盘）。
-    fn edit_add_model_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_model_rows.push(EditModelRow {
-            id_in: text_row_input(String::new(), window, cx),
-            name_in: text_row_input(String::new(), window, cx),
-            ctx_in: text_row_input(String::new(), window, cx),
-            max_in: text_row_input(String::new(), window, cx),
-            reason_in: text_row_input(String::new(), window, cx),
-            modalities: vec!["text".to_string()],
-        });
-        cx.notify();
-    }
-
-    /// 编辑卡删除一行（池级草稿；至少保留一行——pi-ai 拒绝零模型提供方）。
-    fn edit_remove_model_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if self.edit_model_rows.len() <= 1 {
-            self.pending_toasts.push("至少保留一个模型".into());
-            cx.notify();
-            return;
-        }
-        if ix < self.edit_model_rows.len() {
-            self.edit_model_rows.remove(ix);
-        }
-        cx.notify();
-    }
-
-    /// 行池草稿 → 提供方模型表（保存/需要即时一致时调用）。空 id 行跳过；
-    /// id 与既有行相同的保留其容量/上限/推理声明，新 id 行空白起；全空行
-    /// 时保持原表不动（至少一行守卫的兜底）。
+    /// 行池草稿 → 提供方模型表（保存时调用）。空 id 行跳过，重复 id 只留
+    /// 第一行；行池里一行都没有时照样写空表——目录默认就没有模型的提供方
+    /// （Amazon Bedrock 等）「恢复默认」得到的正是空表，原先被兜底吞掉、
+    /// 存不下去。有行却一个可用 id 都没有（草稿全是空行/重复）才保持原表。
     fn apply_edit_model_rows(&mut self, cx: &App) {
         let Some(id) = self.editing_provider.clone() else { return };
         let Some(p) = self.settings.providers.iter_mut().find(|p| p.id == id) else {
             return;
         };
-        let mut seen = std::collections::HashSet::new();
-        let mut next = Vec::new();
-        for row in &self.edit_model_rows {
-            let mid = row.id_in.read_with(cx, |s, _| s.value().trim().to_string());
-            if mid.is_empty() || !seen.insert(mid.clone()) {
-                continue;
-            }
-            let name = row.name_in.read_with(cx, |s, _| s.value().trim().to_string());
-            let ctx = row.ctx_in.read_with(cx, |s, _| s.value().trim().to_string());
-            let max = row.max_in.read_with(cx, |s, _| s.value().trim().to_string());
-            let reason = row.reason_in.read_with(cx, |s, _| s.value().trim().to_string());
-            let declared = if reason.is_empty() {
-                None
-            } else if dsh_gpui::reasoning_efforts::validate(
-                &dsh_gpui::reasoning_efforts::parse_declaration(&reason),
-            )
-            .is_none()
-            {
-                Some(dsh_gpui::reasoning_efforts::parse_declaration(&reason))
-            } else {
-                None // 非法声明不写盘（同卡级路径语义）
-            };
-            next.push(CustomModel {
-                id: mid,
-                display_name: name,
-                context_window: dsh_gpui::capacity::normalize_capacity(&ctx)
-                    .unwrap_or_else(|| ctx.clone()),
-                max_tokens: dsh_gpui::capacity::normalize_capacity(&max)
-                    .unwrap_or_else(|| max.clone()),
-                reasoning_efforts: declared,
-                modalities: row.modalities.clone(),
-            });
-        }
-        if !next.is_empty() {
+        let next = models_from_rows(&self.edit_model_rows, cx);
+        if !next.is_empty() || self.edit_model_rows.is_empty() {
             p.models = next;
         }
     }
@@ -14391,20 +14555,8 @@ fn main() {
                 let dc_key = cx.new(|cx: &mut Context<InputState>| {
                     InputState::new(window, cx).masked(true).placeholder("输入 API 密钥，或留空使用环境认证")
                 });
-                let dc_new_model = cx.new(|cx: &mut Context<InputState>| {
-                    InputState::new(window, cx).placeholder("模型 ID")
-                });
                 let edit_key = cx.new(|cx: &mut Context<InputState>| {
                     InputState::new(window, cx).masked(true).placeholder("留空使用已保存凭据")
-                });
-                // 容量编辑行（#95 选项③）：探测拿不到 contextWindow 时手填，
-                // 接受 `128K` / `131072` 两种写法（落盘前归一成裸数字）。
-                let reasoning_wire_input = cx.new(|cx: &mut Context<InputState>| {
-                    InputState::new(window, cx)
-                        .placeholder("off,low,medium,high")
-                });
-                let model_capacity_input = cx.new(|cx: &mut Context<InputState>| {
-                    InputState::new(window, cx).placeholder("如 128K 或 131072")
                 });
                 let edit_name_input = cx.new(|cx: &mut Context<InputState>| {
                     InputState::new(window, cx).placeholder("如 火山")
@@ -14457,10 +14609,7 @@ fn main() {
                         dc_name.clone(),
                         dc_base.clone(),
                         dc_key.clone(),
-                        dc_new_model.clone(),
                         edit_key.clone(),
-                        model_capacity_input.clone(),
-                        reasoning_wire_input.clone(),
                         edit_base.clone(),
                         fetch_query.clone(),
                         web_search_key_input.clone(),

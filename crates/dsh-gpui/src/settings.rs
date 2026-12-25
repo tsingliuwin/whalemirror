@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::{Disableable, Side, Sizable as _, Size, checkbox::Checkbox};
+use gpui_component::{Disableable, Placement, Side, Sizable as _, Size, checkbox::Checkbox};
 // 根上的 `Collapsible` 同时是 gpui_base 的 trait 名（类型位置会被 trait 遮住），
 // 门面结构体要走模块路径取。
 use gpui_component::collapsible::Collapsible;
@@ -15,7 +15,10 @@ use gpui_component::switch::Switch;
 use gpui_component::{Icon, IconName, StyledExt, input::{Input, InputState}};
 
 use crate::kit;
-use crate::{AppView, AppearanceMode, AddingMode, EditModelRow, EnterBehavior, FetchTarget, SettingsTab, TranscriptView, PROVIDER_CATALOG, valid_route_id};
+use crate::{
+    AppView, AppearanceMode, AddingMode, EditModelRow, EnterBehavior, FetchTarget, ModelRowScope, SettingsTab,
+    TranscriptView, PROVIDER_CATALOG, valid_route_id,
+};
 use crate::theme;
 
 /// 设置面板本体。模态层（遮罩、Esc、点遮罩关闭、焦点圈定）由官方 Dialog 承担，
@@ -1049,26 +1052,96 @@ fn provider_row(
     card
 }
 
-/// 编辑卡（web ProviderEditor：密钥 + 自定义设置折叠 + 保存/取消）。
+/// DeepSeek 内置目录的模型（上游 llm-deepseek DEFAULT_MODELS，0.1.5-rc.2：
+/// V41 Flash 首项默认）。
+const DEEPSEEK_MODELS: [&str; 4] = [
+    "deepseek-flash",
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+    "deepseek-v4-flash-vision-exp",
+];
+
+/// 编辑卡（web ProviderEditor：密钥 → 「模型」折叠节 → 「高级设置」折叠节 →
+/// 保存/取消）。模型目录是独立的一节、排在「高级设置」之前，两节各自开合
+/// （旧实现把它塞在「自定义设置」的折叠体里）。DeepSeek 走内置目录（只读行）；
+/// 其余提供方是可编辑的模型行 + 「获取可用模型」。
 fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &App) -> Div {
+    use dsh_gpui::ui_metrics as m;
     let tk = theme::t();
     let t_save = this.clone();
-    let models: Vec<String> = if id == "deepseek" {
-        // 上游 llm-deepseek DEFAULT_MODELS（0.1.5-rc.2：V41 Flash 首项默认）
-        vec![
-            "deepseek-flash".into(),
-            "deepseek-v4-flash".into(),
-            "deepseek-v4-pro".into(),
-            "deepseek-v4-flash-vision-exp".into(),
-        ]
+    let deepseek = id == "deepseek";
+    // 目录外的手写声明提供方：没有可继承的目录，模型表恒为「已自定义」
+    let declared = !deepseek && PROVIDER_CATALOG.iter().all(|e| e.id != id);
+
+    // 「模型」节的状态（web `status`）：用户层已接管模型表 → 「已自定义」+
+    // 下划线文字钮「恢复默认」。
+    let models_status = (!deepseek && app.edit_models_customized).then(|| {
+        let t_reset = this.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(m::SETTINGS_FOLD_HEAD_GAP_PX))
+            .child(fold_meta("已自定义"))
+            .child(text_action("edit-models-reset", "恢复默认", cx, move |_, window, cx| {
+                t_reset.update(cx, |v, cx| v.edit_reset_models(window, cx));
+            }))
+    });
+    // 节头的动作结果（web `notice`）：探测失败行，折叠时照样可见。
+    let models_notice = app
+        .fetch_error
+        .clone()
+        .filter(|(t, _)| matches!(t, FetchTarget::Edit(owner) if owner == id))
+        .map(|(_, message)| fetch_error_line(&message));
+
+    let mut models_body = div().v_flex().gap(px(m::SETTINGS_FOLD_GAP_PX));
+    if deepseek {
+        let mut rows = div().v_flex().gap(px(m::MODEL_LIST_GAP_PX));
+        for model in DEEPSEEK_MODELS {
+            rows = rows.child(deepseek_model_row(model));
+        }
+        models_body = models_body.child(rows);
     } else {
-        app.settings
-            .providers
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.models.iter().map(|m| m.id.clone()).collect())
-            .unwrap_or_default()
-    };
+        if app.edit_model_rows.is_empty() {
+            // 目录内置却没有默认模型的提供方：空表就是继承态。web 这里是
+            // `modelsInherited`（「正在使用内置目录的全部模型」）——本仓没有
+            // pi-ai 那份完整目录，照实说下一步。
+            if !declared {
+                models_body = models_body.child(model_empty(
+                    "该提供方未内置默认模型：在「高级设置」里填写 API 地址后「获取可用模型」，或手动添加。",
+                ));
+            }
+        } else {
+            let mut rows = div().v_flex().gap(px(m::MODEL_LIST_GAP_PX));
+            for (ix, row) in app.edit_model_rows.iter().enumerate() {
+                rows = rows.child(model_row(app, this, ModelRowScope::Edit, ix, row, cx));
+            }
+            models_body = models_body.child(rows);
+        }
+        let t_add = this.clone();
+        models_body = models_body.child(add_model_button("edit-row-add", cx, move |_, window, cx| {
+            t_add.update(cx, |v, cx| v.model_row_add(ModelRowScope::Edit, window, cx));
+        }));
+    }
+
+    // 「高级设置」的本体。web 只对手写声明的路由给「显示名称 / API 协议」
+    // （目录路由的名字与协议来自目录条目）；本仓采用目录项时一律写
+    // openai-completions、目录名是英文，两字段对所有非 DeepSeek 提供方都留着。
+    let advanced_body = div()
+        .v_flex()
+        .gap(px(m::SETTINGS_FOLD_GAP_PX))
+        .when(!deepseek, |d| {
+            d.child(field("显示名称", Input::new(&app.edit_name_input).w_full()))
+        })
+        .child(field("API 地址", Input::new(&app.edit_base).w_full()))
+        .when(!deepseek, |d| {
+            let t_item = this.clone();
+            d.child(field(
+                "API 协议",
+                protocol_dropdown("edit-protocol", app.edit_protocol, cx, move |wire, cx| {
+                    t_item.update(cx, |v, cx| v.edit_pick_protocol(wire, cx));
+                }),
+            ))
+        });
 
     div()
         .v_flex()
@@ -1099,291 +1172,77 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                         .child(id.to_string()),
                 ),
         )
-        .child(field(
-            "API 密钥",
-            div()
-                .when(id == "deepseek" && app.env_key_locked, |d| {
-                    d.child(
-                        div()
-                            .w_full()
-                            .h(px(32.0))
-                            .flex()
-                            .items_center()
-                            .px(px(10.0))
-                            .rounded(px(8.0))
-                            .border(px(0.5))
-                            .border_color(tk.border_l4)
-                            .bg(tk.layer1)
-                            .text_size(px(theme::FONT_ROW))
-                            .line_height(px(22.0))
-                            .text_color(tk.text_3)
-                            .child("由启动环境提供（只读）"),
-                    )
-                })
-                .when(id != "deepseek" || !app.env_key_locked, |d| {
-                    d.child(Input::new(&app.edit_key).w_full())
-                }),
-        ))
-        .child(hint("留空使用已保存凭据；输入新值可替换。"))
-        // 自定义设置折叠（官方 ProviderEditor 蓝本：显示名称 / API 地址 /
-        // API 协议 / 模型目录+行编辑全在折叠区内，密钥在顶）
         .child(
-            disclosure(
-                "edit-customized",
-                "自定义设置",
-                app.edit_customized_open,
-                // `.foldBody`：flex column、gap 12（与头行的 12 由折叠区自己给）
+            field(
+                "API 密钥",
                 div()
-                    .v_flex()
-                    .gap(px(dsh_gpui::ui_metrics::SETTINGS_FOLD_GAP_PX))
-                    .when(id != "deepseek", |d| {
-                        d.child(field("显示名称", Input::new(&app.edit_name_input).w_full()))
-                    })
-                    .child(field("API 地址", Input::new(&app.edit_base).w_full()))
-                    .when(id != "deepseek", |d| {
-                        let t_item = this.clone();
-                        d.child(field(
-                            "API 协议",
-                            protocol_dropdown("edit-protocol", app.edit_protocol, cx, move |wire, cx| {
-                                t_item.update(cx, |v, cx| v.edit_pick_protocol(wire, cx));
-                            }),
-                        ))
-                    })
-                    // 模型目录：头行（状态 + 获取可用模型）+ 行编辑池 + 添加钮
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_baseline()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_size(px(theme::FONT_CAPTION))
-                                                    .line_height(px(theme::FONT_CAPTION_LEADING))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(tk.text_2)
-                                                    .child("模型目录"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(theme::FONT_CAPTION))
-                                                    .line_height(px(theme::FONT_CAPTION_LEADING))
-                                                    .text_color(tk.text_3)
-                                                    .child(if id == "deepseek" {
-                                                        "内置模型目录"
-                                                    } else {
-                                                        "已自定义模型目录"
-                                                    }),
-                                            ),
-                                    )
-                                    .when(id != "deepseek", |d| {
-                                        let t_reset = this.clone();
-                                        let target = FetchTarget::Edit(id.to_string());
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(10.0))
-                                                .child(compact_action_button(
-                                                    "edit-models-reset",
-                                                    "恢复默认模型",
-                                                    false,
-                                                    cx,
-                                                    move |_, window, cx| {
-                                                        t_reset.update(cx, |v, cx| {
-                                                            v.edit_reset_models(window, cx)
-                                                        });
-                                                    },
-                                                ))
-                                                .child(fetch_link(app, this, &target, cx)),
-                                        )
-                                    }),
-                            )
-                            // 行编辑池：每行 [模型 id][显示名称][删除]。官方行
-                            // 另有拖拽手柄与展开（容量/上限/推理逐行）——登记
-                            // 官方行形态：≡ 手柄 + [模型 id][显示名称] +
-                            // ▾ 展开（上下文/最大输出双列 + 输入类型复选框 +
-                            // 推理等级开关+声明行）+ 🗑 删除。
-                            .child({
-                                let mut rows = div().v_flex().gap(px(6.0));
-                                if id == "deepseek" {
-                                    // 内置目录：行 = 名称 + 容量 chip（就地编辑，
-                                    // #95 能力；官方内置目录行为只读展示+恢复默认）
-                                    for m in &models {
-                                        rows = rows.child(model_capacity_row(
-                                            app, this, id, m, &String::new(), cx,
-                                        ));
-                                    }
-                                } else {
-                                    for (ix, row) in app.edit_model_rows.iter().enumerate() {
-                                        let t_row = this.clone();
-                                        let i = ix;
-                                        let open = app.edit_row_open.contains(&ix);
-                                        let reason_on = !app
-                                            .edit_model_rows
-                                            .get(ix)
-                                            .is_some_and(|r| {
-                                                r.reason_in
-                                                    .read_with(cx, |s, _| s.value().trim().is_empty())
-                                            });
-                                        let image_on = row.modalities.iter().any(|m| m == "image");
-                                        let mut body = div()
-                                            .v_flex()
-                                            .gap(px(6.0))
-                                            .rounded(px(8.0))
-                                            .border(px(0.5))
-                                            .border_color(tk.border_l4)
-                                            .px(px(8.0))
-                                            .py(px(6.0))
-                                            // 行头
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(6.0))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(theme::FONT_ROW))
-                                                            .text_color(tk.text_3)
-                                                            .child("≡"),
-                                                    )
-                                                    .child(Input::new(&row.id_in).w_full())
-                                                    .child(Input::new(&row.name_in).w_full())
-                                                    .child({
-                                                        let t_chev = t_row.clone();
-                                                        compact_action_button(
-                                                            SharedString::from(format!("edit-row-chev-{i}")),
-                                                            if open { "▴" } else { "▾" },
-                                                            false,
-                                                            cx,
-                                                            move |_, _, cx| {
-                                                                let i = i;
-                                                                t_chev.update(cx, |v, cx| {
-                                                                    if v.edit_row_open.contains(&i) {
-                                                                        v.edit_row_open.remove(&i);
-                                                                    } else {
-                                                                        v.edit_row_open.insert(i);
-                                                                    }
-                                                                    cx.notify();
-                                                                });
-                                                            },
-                                                        )
-                                                    })
-                                                    .child({
-                                                        let t_del = t_row.clone();
-                                                        compact_action_button(
-                                                            SharedString::from(format!("edit-row-del-{i}")),
-                                                            "删除",
-                                                            true,
-                                                            cx,
-                                                            move |_, _, cx| {
-                                                                let i = i;
-                                                                t_del.update(cx, |v, cx| {
-                                                                    v.edit_remove_model_row(i, cx)
-                                                                });
-                                                            },
-                                                        )
-                                                    }),
-                                            );
-                                        if open {
-                                            body = body.child(edit_row_expanded(
-                                                app, this, i, row, reason_on, image_on,
-                                            ));
-                                        }
-                                        rows = rows.child(body);
-                                    }
-                                }
-                                rows
-                            })
-                            .when(id != "deepseek", |d| {
-                                let t_add = this.clone();
-                                d.child(
-                                    div().flex().child(compact_action_button(
-                                        "edit-row-add",
-                                        "+ 添加模型",
-                                        false,
-                                        cx,
-                                        move |_, window, cx| {
-                                            t_add.update(cx, |v, cx| {
-                                                v.edit_add_model_row(window, cx)
-                                            });
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-                    // 路由默认模型（首行）字段：官方在行展开里逐行编辑
-                    // （#42 登记），rustdsh 首行字段放目录下方并明确标注
-                    .when(id != "deepseek", |d| {
-                        let current = app
-                            .settings
-                            .providers
-                            .iter()
-                            .find(|p| p.id == id)
-                            .and_then(|p| p.models.first())
-                            .and_then(|m| m.reasoning_efforts.clone());
-                        let invalid = current
-                            .as_deref()
-                            .is_some_and(|entries| {
-                                dsh_gpui::reasoning_efforts::validate(entries).is_some()
-                            });
-                        let mut col = d.child(
+                    .when(deepseek && app.env_key_locked, |d| {
+                        d.child(
                             div()
-                                .v_flex()
-                                .gap(px(12.0))
-                                .mt_2()
-                                .child(
-                                    div()
-                                        .text_size(px(theme::FONT_CAPTION))
-                                        .line_height(px(theme::FONT_CAPTION_LEADING))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(tk.text_2)
-                                        .child("路由默认模型（模型目录首行）"),
-                                )
-                                .child(field(
-                                    "上下文窗口",
-                                    Input::new(&app.model_capacity_input).w_full(),
-                                ))
-                                .child(hint("接受 128K / 131072，留空按目录兜底。")),
-                        );
-                        col = col.child(field(
-                            "推理档位",
-                            Input::new(&app.reasoning_wire_input).w_full(),
-                        ))
-                        .child(hint(
-                            "逗号分隔档位：off,low,medium,high；自定义发送值写作 low=low_v2。留空 = 沿用目录能力。",
-                        ));
-                        if invalid {
-                            col = col.child(err_hint("至少一个思考档，且非 off 档都要有发送值。"));
-                        }
-                        col
+                                .w_full()
+                                .h(px(32.0))
+                                .flex()
+                                .items_center()
+                                .px(px(10.0))
+                                .rounded(px(8.0))
+                                .border(px(0.5))
+                                .border_color(tk.border_l4)
+                                .bg(tk.layer1)
+                                .text_size(px(theme::FONT_ROW))
+                                .line_height(px(22.0))
+                                .text_color(tk.text_3)
+                                .child("由启动环境提供（只读）"),
+                        )
                     })
-                    .when_some(
-                        app.fetch_error.clone().filter(|(t, _)| {
-                            matches!(t, FetchTarget::Edit(owner) if owner == id)
-                        }),
-                        |d, (_, message)| d.child(fetch_error_line(&message)),
-                    ),
-                cx,
-                {
-                    let t = this.clone();
-                    move |cx: &mut App| {
-                        t.update(cx, |v, cx| {
-                            v.edit_customized_open = !v.edit_customized_open;
-                            cx.notify();
-                        });
-                    }
-                },
+                    .when(!deepseek || !app.env_key_locked, |d| {
+                        d.child(Input::new(&app.edit_key).w_full())
+                    })
+                    // 提示是 `.field` 的一部分（输入框 ↔ 提示 gap 6），不是卡级的
+                    // 兄弟节点（那样会隔 14）。
+                    .child(hint("留空使用已保存凭据；输入新值可替换。")),
             ),
         )
+        .child(fold_section(
+            "edit-models",
+            "模型",
+            app.edit_models_open,
+            true,
+            models_status,
+            (!deepseek).then(|| fetch_button(
+                app,
+                this,
+                &FetchTarget::Edit(id.to_string()),
+                cx,
+            )),
+            models_notice,
+            models_body,
+            cx,
+            {
+                let t = this.clone();
+                move |cx: &mut App| {
+                    t.update(cx, |v, cx| {
+                        v.edit_models_open = !v.edit_models_open;
+                        cx.notify();
+                    });
+                }
+            },
+        ))
+        .child(disclosure(
+            "edit-customized",
+            "高级设置",
+            app.edit_customized_open,
+            advanced_body,
+            cx,
+            {
+                let t = this.clone();
+                move |cx: &mut App| {
+                    t.update(cx, |v, cx| {
+                        v.edit_customized_open = !v.edit_customized_open;
+                        cx.notify();
+                    });
+                }
+            },
+        ))
         .child(
             // editorActions：取消 + 保存
             div()
@@ -1408,7 +1267,60 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
         )
 }
 
-/// 「添加提供方」卡（web addCard = 提供方选择 + ProviderEditor hideTitle）。
+/// DeepSeek 内置目录的一行：与可编辑行同一种折叠形态（同网格、同内距），只有
+/// 摘要——ID 与目录兜底的容量读数。没有「模型选项 / 删除」：本仓的 DeepSeek
+/// 模型表是内置常量，编辑没有落点（原先的容量 chip 能点开输入、点「保存」
+/// 却什么也不写——`settings.providers` 里没有 deepseek 条目）。
+fn deepseek_model_row(model: &str) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    let tk = theme::t();
+    let capacity = dsh_gpui::capacity::resolve_capacity("", "deepseek", model)
+        .map(dsh_gpui::capacity::format_capacity)
+        .unwrap_or_else(|| "未声明".to_string());
+    div()
+        .flex()
+        .items_center()
+        .gap(px(m::MODEL_ENTRY_GAP_PX))
+        .rounded(px(m::MODEL_ENTRY_RADIUS_PX))
+        .border(px(0.5))
+        .border_color(tk.border_l4)
+        .pl(px(m::MODEL_ENTRY_PAD_LEFT_PX))
+        .pr(px(m::MODEL_ENTRY_PAD_RIGHT_PX))
+        .py(px(m::MODEL_ENTRY_PAD_TOP_PX))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .min_h(px(m::MODEL_SUMMARY_MIN_H_PX))
+                .pl(px(m::MODEL_SUMMARY_PAD_LEFT_PX))
+                .gap(px(m::MODEL_SUMMARY_GAP_PX))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(m::MODEL_SUMMARY_ID_FONT_PX))
+                        .line_height(px(m::MODEL_SUMMARY_ID_LEADING_PX))
+                        .text_color(tk.text)
+                        .child(model.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(m::MODEL_SUMMARY_NAME_FONT_PX))
+                        .line_height(px(m::MODEL_SUMMARY_NAME_LEADING_PX))
+                        .text_color(tk.text_2)
+                        .child(capacity),
+                ),
+        )
+}
+
+/// 「添加提供方」卡（web addCard = 提供方选择 + ProviderEditor hideTitle：
+/// 密钥 → 「模型」节 → 「高级设置」节 → 保存/取消）。
 fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
     let tk = theme::t();
     let t_save = this.clone();
@@ -1422,13 +1334,13 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
     let entry = &PROVIDER_CATALOG[pick];
     // 目录项没有内置默认模型时（多数项 model 为空）如实说明下一步——原先照拼
     // 「正在使用适配器默认模型（）」，括号里是空的
-    let adopt_models_hint: SharedString = if entry.model.is_empty() {
-        "该提供方未内置默认模型：保存后在其编辑卡里填写 API 地址，再「获取可用模型」或手动添加".into()
+    let adopt_models_hint: String = if entry.model.is_empty() {
+        "该提供方未内置默认模型：保存后在其编辑卡里填写 API 地址，再「获取可用模型」或手动添加".to_string()
     } else {
-        format!("正在使用适配器默认模型（{}）", entry.model).into()
+        format!("正在使用适配器默认模型（{}）", entry.model)
     };
 
-    // 提供方选择（web <select class="input selectInput">：240px、h32、r8、l2 描边、
+    // 提供方选择（web `<select class="input selectInput">`：240px、h32、r8、l2 描边、
     // layer-1 底、14/22、右侧 12px chevron #81858C）。触发器与选项列表走官方
     // Button.dropdown_menu + PopupMenu；web 这里是原生 select，没有卡规格，沿用
     // 本仓既有的下拉卡（kit::MenuRow::Hero 行 + 宽 240 / 最高 320）
@@ -1495,41 +1407,45 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
         .py(px(14.0))
         .child(field("提供方", chooser))
         .child(field("API 密钥", Input::new(&app.adopt_key).w_full()))
-        .child(
-            disclosure(
-                "adopt-customized",
-                "自定义设置",
-                app.adopt_customized_open,
-                div()
-                    .v_flex()
-                    .gap(px(dsh_gpui::ui_metrics::SETTINGS_FOLD_GAP_PX))
-                    .child(field("API 地址", Input::new(&app.adopt_base).w_full()))
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(theme::FONT_CAPTION))
-                                    .line_height(px(theme::FONT_CAPTION_LEADING))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(tk.text_2)
-                                    .child("模型目录"),
-                            )
-                            .child(hint(&adopt_models_hint)),
-                    ),
-                cx,
-                {
-                    let t = this.clone();
-                    move |cx: &mut App| {
-                        t.update(cx, |v, cx| {
-                            v.adopt_customized_open = !v.adopt_customized_open;
-                            cx.notify();
-                        });
-                    }
-                },
-            ),
-        )
+        // 「模型」节：这时的模型表就是目录默认，保存前不可改（web 的添加卡能
+        // 直接挑行——本仓待补，backlog #167）。web 对目录内置路由显示
+        // `modelsInherited`（「正在使用内置目录的全部模型」）；本仓没有 pi-ai
+        // 那份完整目录，照实说当前用的是哪一个 / 下一步是什么。只有一段说明、
+        // 无可收起的内容，标题走不可折叠的 `.foldTitle`。
+        .child(fold_section(
+            "adopt-models",
+            "模型",
+            true,
+            false,
+            None,
+            None,
+            None,
+            div()
+                .v_flex()
+                .gap(px(dsh_gpui::ui_metrics::SETTINGS_FOLD_GAP_PX))
+                .child(model_empty(adopt_models_hint.as_str())),
+            cx,
+            |_| {},
+        ))
+        .child(disclosure(
+            "adopt-customized",
+            "高级设置",
+            app.adopt_customized_open,
+            div()
+                .v_flex()
+                .gap(px(dsh_gpui::ui_metrics::SETTINGS_FOLD_GAP_PX))
+                .child(field("API 地址", Input::new(&app.adopt_base).w_full())),
+            cx,
+            {
+                let t = this.clone();
+                move |cx: &mut App| {
+                    t.update(cx, |v, cx| {
+                        v.adopt_customized_open = !v.adopt_customized_open;
+                        cx.notify();
+                    });
+                }
+            },
+        ))
         .child(
             div()
                 .flex()
@@ -1559,73 +1475,56 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
         )
 }
 
-/// 「添加自定义提供方」卡（web CustomProviderCard：六字段 + 模型目录 + 创建）。
+/// 「添加自定义提供方」卡（web CustomProviderCard：五个字段 + 「模型」节 +
+/// 创建）。模型节不可折叠（创建必须有模型）：头行是静态标题 + 右对齐的
+/// 「获取可用模型」，头下的说明行报缺模型与探测失败，本体是行 + 「添加模型」。
 fn declare_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
     let tk = theme::t();
     let t_create = this.clone();
     let t_cancel = this.clone();
-    let t_add_model = this.clone();
 
     // route 校验提示（web：invalid/taken → error；否则 hint）
     let route_val = app.dc_route.read_with(cx, |s, _| s.value().trim().to_string());
     let route_msg = if !route_val.is_empty() && !valid_route_id(&route_val) {
         ("需以小写字母开头，之后可用小写字母、数字和短横线。", true)
     } else if app.settings.providers.iter().any(|p| p.id == route_val) || route_val == "deepseek" {
-        ("已有提供方使用了这个 ID。", true)
+        ("已有提供商使用了这个 ID。", true)
     } else {
         ("以小写字母开头的标识，在请求中唯一标识该提供方，并用于派生凭据名。", false)
     };
 
-    // 模型行列表（web .modelList/.modelEntry：l2 描边 r8 pad6 + 删除）
-    let mut model_list = div().v_flex().gap_2();
-    for (i, m) in app.dc_models.iter().enumerate() {
-        let t = this.clone();
-        model_list = model_list.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .rounded(px(8.0))
-                // web ModelsSection .modelEntry（alpha.4）：0.5px，色阶 l2→l4
-                .border(px(0.5))
-                .border_color(tk.border_l4)
-                .px(px(10.0))
-                .py(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(theme::FONT_ROW))
-                        .line_height(px(22.0))
-                        .text_color(tk.text)
-                        .child(m.clone()),
-                )
-                .child({
-                    let t = t.clone();
-                    div()
-                        .id(SharedString::from(format!("dc-model-del-{i}")))
-                        .text_size(px(theme::FONT_CAPTION))
-                        .line_height(px(theme::FONT_CAPTION_LEADING))
-                        .text_color(tk.text_3)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(tk.text_2).bg(tk.hover))
-                        .on_click(move |_, _, cx| {
-                            let i = i;
-                            t.update(cx, |v, cx| {
-                                v.dc_models.remove(i);
-                                cx.notify();
-                            });
-                        })
-                        .child("删除模型")
-                }),
-        );
+    // 说明行（web `notice`）：上次创建因没有模型被拒且现在仍然没有 →
+    // `customNeedsModels`；探测失败行。都没有时这一行不占位。
+    let has_model = app
+        .dc_model_rows
+        .iter()
+        .any(|r| r.id_in.read_with(cx, |s, _| !s.value().trim().is_empty()));
+    let mut notices: Vec<Div> = Vec::new();
+    if app.declare_models_missing && !has_model {
+        notices.push(fetch_error_line("自定义模型 API 至少需要一个模型。"));
+    }
+    if let Some((_, message)) = app
+        .fetch_error
+        .clone()
+        .filter(|(t, _)| matches!(t, FetchTarget::Declare))
+    {
+        notices.push(fetch_error_line(&message));
     }
 
-    let needs_hint = if app.dc_models.is_empty() {
-        Some("自定义提供方至少需要一个模型。")
-    } else {
-        None
-    };
+    let mut models_body = div().v_flex().gap(px(dsh_gpui::ui_metrics::SETTINGS_FOLD_GAP_PX));
+    if !app.dc_model_rows.is_empty() {
+        let mut rows = div().v_flex().gap(px(dsh_gpui::ui_metrics::MODEL_LIST_GAP_PX));
+        for (ix, row) in app.dc_model_rows.iter().enumerate() {
+            rows = rows.child(model_row(app, this, ModelRowScope::Declare, ix, row, cx));
+        }
+        models_body = models_body.child(rows);
+    }
+    models_body = models_body.child(add_model_button("dc-add-model", cx, {
+        let t_add = this.clone();
+        move |_, window, cx| {
+            t_add.update(cx, |v, cx| v.model_row_add(ModelRowScope::Declare, window, cx));
+        }
+    }));
 
     div()
         .v_flex()
@@ -1668,61 +1567,25 @@ fn declare_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
             }),
         ))
         .child(field("API 密钥", Input::new(&app.dc_key).w_full()))
-        // 模型目录
-                .child(
-                    div()
-                        .v_flex()
-                        .gap(px(10.0))
-                        .pt_3()
-                        // web .customized（alpha.4）：0.5px 发丝
-                        .border_t(px(0.5))
-                        .border_color(tk.border_l2)
-                        .child(
-                            // web ModelListEditor 的 modelListHead：标题 + 获取按钮
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(theme::FONT_CAPTION))
-                                        .line_height(px(theme::FONT_CAPTION_LEADING))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(tk.text_2)
-                                        .child("模型目录"),
-                                )
-                                .child(fetch_link(app, this, &FetchTarget::Declare, cx)),
-                        )
-                        .child(model_list)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(Input::new(&app.dc_new_model).w(px(240.0)))
-                                .child(link_button("dc-add-model", "添加模型", cx, move |_, window, cx| {
-                                    let entities = t_add_model.read_with(cx, |v, _| v.dc_new_model.clone());
-                                    t_add_model.update(cx, |v, cx| {
-                                        v.dc_push_model(cx);
-                                        cx.notify();
-                                    });
-                                    entities.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
-                                })),
-                        )
-                        .children(needs_hint.map(hint)),
-                )
-                .when_some(
-                    app.fetch_error.clone().filter(|(t, _)| matches!(t, FetchTarget::Declare)),
-                    |d, (_, message)| d.child(fetch_error_line(&message)),
-                )
-                .when_some(app.declare_error.clone(), |d, e| {
-            d.child(
+        .child(fold_section(
+            "dc-models",
+            "模型",
+            true,
+            false,
+            None,
+            Some(fetch_button(app, this, &FetchTarget::Declare, cx)),
+            (!notices.is_empty()).then(|| {
                 div()
-                    .text_size(px(theme::FONT_CAPTION))
-                    .line_height(px(theme::FONT_CAPTION_LEADING))
-                    .text_color(tk.error)
-                    .child(e),
-            )
+                    .v_flex()
+                    .gap(px(dsh_gpui::ui_metrics::SETTINGS_FOLD_GAP_PX))
+                    .children(notices)
+            }),
+            models_body,
+            cx,
+            |_| {},
+        ))
+        .when_some(app.declare_error.clone(), |d, e| {
+            d.child(err_hint(&e))
         })
         .child(
             div()
@@ -1731,29 +1594,37 @@ fn declare_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
                 .gap_2()
                 .child(action_button("declare-cancel", "取消", false, cx, move |_, window, cx| {
                     let ents = t_cancel.read_with(cx, |v, _| {
-                        (v.dc_route.clone(), v.dc_name.clone(), v.dc_base.clone(), v.dc_key.clone(), v.dc_new_model.clone())
+                        (v.dc_route.clone(), v.dc_name.clone(), v.dc_base.clone(), v.dc_key.clone())
                     });
                     t_cancel.update(cx, |v, cx| {
                         v.adding = AddingMode::None;
-                        v.dc_models.clear();
+                        v.dc_model_rows.clear();
+                        v.dc_row_open.clear();
+                        v.declare_models_missing = false;
+                        v.declare_error = None;
                         cx.notify();
                     });
-                    let (a, b, c, d, e) = ents;
-                    for ent in [a, b, c, d, e] {
+                    let (a, b, c, d) = ents;
+                    for ent in [a, b, c, d] {
                         ent.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
                     }
                 }))
                 .child(action_button("declare-create", "创建提供方", true, cx, move |_, window, cx| {
+                    // web `submit`：不满足时记下未满足的要求并逐处标出（不弹
+                    // 卡级错误）——缺模型走模型节的说明行，其余仍由卡底给出。
                     let outcome = t_create.update(cx, |v, cx| {
+                        v.declare_models_missing = v.declare_models(cx).is_empty();
                         match v.declare_provider(cx) {
                             Ok(()) => {
                                 v.adding = AddingMode::None;
-                                v.dc_models.clear();
+                                v.dc_model_rows.clear();
+                                v.dc_row_open.clear();
                                 v.declare_error = None;
+                                v.declare_models_missing = false;
                                 true
                             }
                             Err(e) => {
-                                v.declare_error = Some(e);
+                                v.declare_error = (!e.is_empty()).then_some(e);
                                 false
                             }
                         }
@@ -1761,17 +1632,16 @@ fn declare_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
                     t_create.update(cx, |_, cx| cx.notify());
                     if outcome {
                         let ents = t_create.read_with(cx, |v, _| {
-                            (v.dc_route.clone(), v.dc_name.clone(), v.dc_base.clone(), v.dc_key.clone(), v.dc_new_model.clone())
+                            (v.dc_route.clone(), v.dc_name.clone(), v.dc_base.clone(), v.dc_key.clone())
                         });
-                        let (a, b, c, d, e) = ents;
-                        for ent in [a, b, c, d, e] {
+                        let (a, b, c, d) = ents;
+                        for ent in [a, b, c, d] {
                             ent.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
                         }
                     }
                 })),
         )
 }
-
 /// 字段行（web .field：label 12/18 wt500 secondary + 控件 gap6）。
 fn field(label: &str, control: impl IntoElement) -> Div {
     let tk = theme::t();
@@ -1863,13 +1733,118 @@ fn protocol_dropdown(
         })
 }
 
-/// 折叠区（web `FoldSection`：`.fold` 顶线 0.5px l2 + 上内距 12 + gap 12；头行
-/// `.foldHead` 最小高 28，触发器 `.foldToggle` 是 13/20/500 一级字的按钮——
-/// chevron 在标题**之后**、ml −4、pad(2,2,2,4)、gap 2、R8、hover 铺底；本体
-/// `.foldBody` gap 12，折叠时不挂载（`hidden`）。触发器走官方 `Button`
-/// （`aria-expanded`、焦点环、hover），开合归官方 `Collapsible`——不给
-/// `motion_id`：web 没有展开动画，收起即卸载；草稿在各 `InputState` 实体里，
-/// 不随本体卸载丢失。
+/// 折叠节（web `FoldSection`）：`.fold` 顶线 0.5px l2 + 上内距 12，头行 / 说明行 /
+/// 本体之间 gap 12。头行 `.foldHead` 可换行、最小高 28：触发器 `.foldToggle` 是
+/// 13/20/500 一级字的按钮——chevron 在标题**之后**、ml −4、pad(2,2,2,4)、gap 2、
+/// R8、hover 铺底；标题之后可跟状态（`status`，如「已自定义」+「恢复默认」）与
+/// 动作组（`actions`，gap 4、右对齐）。说明行 `notice` 在头行之下、折叠时照样
+/// 可见——头行动作的结果报在那里。本体 `.foldBody` gap 12，折叠时不挂载
+/// （`hidden`）。
+///
+/// 触发器走官方 `Button`（`aria-expanded`、焦点环、hover），开合归官方
+/// `Collapsible`——不给 `motion_id`：web 没有展开动画，收起即卸载；草稿在各
+/// `InputState` 实体里，不随本体卸载丢失。
+///
+/// `collapsible = false`：必须留在视野里的节（web 的 `collapsible: false`）——
+/// 标题是静态的 `.foldTitle`，本体常开。
+#[allow(clippy::too_many_arguments)]
+fn fold_section(
+    id: impl Into<ElementId>,
+    title: &'static str,
+    open: bool,
+    collapsible: bool,
+    status: Option<Div>,
+    actions: Option<Button>,
+    notice: Option<Div>,
+    body: Div,
+    cx: &App,
+    on_toggle: impl Fn(&mut App) + 'static,
+) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    let tk = theme::t();
+    let heading: AnyElement = if collapsible {
+        Button::new(id)
+            .custom(kit::quiet(cx, tk.text))
+            .flex_none()
+            .h(px(m::SETTINGS_FOLD_TOGGLE_H_PX))
+            .ml(px(m::SETTINGS_FOLD_TOGGLE_MARGIN_LEFT_PX))
+            .py(px(m::SETTINGS_FOLD_TOGGLE_PAD_Y_PX))
+            .pl(px(m::SETTINGS_FOLD_TOGGLE_PAD_L_PX))
+            .pr(px(m::SETTINGS_FOLD_TOGGLE_PAD_R_PX))
+            .rounded(px(m::SETTINGS_FOLD_TOGGLE_RADIUS_PX))
+            .cursor_pointer()
+            .aria_expanded(open)
+            .on_click(move |_, _, cx| on_toggle(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .gap(px(m::SETTINGS_FOLD_TOGGLE_GAP_PX))
+                    .child(
+                        kit::label(
+                            title,
+                            m::SETTINGS_FOLD_TOGGLE_FONT_PX,
+                            m::SETTINGS_FOLD_TOGGLE_LEADING_PX,
+                        )
+                        .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(
+                        Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .size(px(m::SETTINGS_FOLD_CHEVRON_PX))
+                            .text_color(tk.text),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .flex_none()
+            .child(
+                kit::label(
+                    title,
+                    m::SETTINGS_FOLD_TOGGLE_FONT_PX,
+                    m::SETTINGS_FOLD_TOGGLE_LEADING_PX,
+                )
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tk.text),
+            )
+            .into_any_element()
+    };
+    div()
+        .flex_none()
+        .pt(px(m::SETTINGS_FOLD_PAD_TOP_PX))
+        .border_t(px(m::SETTINGS_FOLD_RULE_PX))
+        .border_color(tk.border_l2)
+        .child(
+            Collapsible::new()
+                .open(open || !collapsible)
+                .gap(px(m::SETTINGS_FOLD_GAP_PX))
+                .child(
+                    // `.foldHead { gap: 4px 8px }`：换行时的行距 4 gpui 给不了，统一 8
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(m::SETTINGS_FOLD_HEAD_GAP_PX))
+                        .min_h(px(m::SETTINGS_FOLD_HEAD_MIN_H_PX))
+                        .child(heading)
+                        .children(status)
+                        .children(actions.map(|action| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_none()
+                                .gap(px(m::SETTINGS_FOLD_ACTIONS_GAP_PX))
+                                .ml_auto()
+                                .child(action)
+                        })),
+                )
+                .children(notice)
+                .content(body),
+        )
+}
+
+/// 只有标题与本体的折叠节（「高级设置」）。
 fn disclosure(
     id: &'static str,
     label: &'static str,
@@ -1878,61 +1853,54 @@ fn disclosure(
     cx: &App,
     on_toggle: impl Fn(&mut App) + 'static,
 ) -> Div {
-    use dsh_gpui::ui_metrics as m;
-    let tk = theme::t();
-    div()
-        .flex_none()
-        .pt(px(m::SETTINGS_FOLD_PAD_TOP_PX))
-        .border_t(px(m::SETTINGS_FOLD_RULE_PX))
-        .border_color(tk.border_l2)
-        .child(
-            Collapsible::new()
-                .open(open)
-                .gap(px(m::SETTINGS_FOLD_GAP_PX))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_h(px(m::SETTINGS_FOLD_HEAD_MIN_H_PX))
-                        .child(
-                            Button::new(id)
-                                .custom(kit::quiet(cx, tk.text))
-                                .flex_none()
-                                .h(px(m::SETTINGS_FOLD_TOGGLE_H_PX))
-                                .ml(px(m::SETTINGS_FOLD_TOGGLE_MARGIN_LEFT_PX))
-                                .py(px(m::SETTINGS_FOLD_TOGGLE_PAD_Y_PX))
-                                .pl(px(m::SETTINGS_FOLD_TOGGLE_PAD_L_PX))
-                                .pr(px(m::SETTINGS_FOLD_TOGGLE_PAD_R_PX))
-                                .rounded(px(m::SETTINGS_FOLD_TOGGLE_RADIUS_PX))
-                                .cursor_pointer()
-                                .aria_expanded(open)
-                                .on_click(move |_, _, cx| on_toggle(cx))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .flex_none()
-                                        .gap(px(m::SETTINGS_FOLD_TOGGLE_GAP_PX))
-                                        .child(
-                                            kit::label(
-                                                label,
-                                                m::SETTINGS_FOLD_TOGGLE_FONT_PX,
-                                                m::SETTINGS_FOLD_TOGGLE_LEADING_PX,
-                                            )
-                                            .font_weight(FontWeight::MEDIUM),
-                                        )
-                                        .child(
-                                            Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                                                .size(px(m::SETTINGS_FOLD_CHEVRON_PX))
-                                                .text_color(tk.text),
-                                        ),
-                                ),
-                        ),
-                )
-                .content(body),
-        )
+    fold_section(id, label, open, true, None, None, None, body, cx, on_toggle)
 }
 
+/// `.foldMeta`：节头里的状态文字，12/18 三级字。
+fn fold_meta(text: impl Into<SharedString>) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    div()
+        .text_size(px(m::SETTINGS_FOLD_META_FONT_PX))
+        .line_height(px(m::SETTINGS_FOLD_META_LEADING_PX))
+        .text_color(theme::t().text_3)
+        .child(text.into())
+}
+
+/// `.textAction`（「恢复默认」）：紧跟状态文字的下划线文字钮，读起来像那一行的
+/// 一部分而不是第二枚按钮——pad 0 2、R-xs、透明底、二级字 12/18、下划线偏移 2，
+/// hover 升一级字。官方 `Button` 承载焦点环与激活；盒高 = 行高 18（官方 Medium
+/// 档的 32 须显式盖）。
+fn text_action(
+    id: &'static str,
+    label: &'static str,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    use dsh_gpui::ui_metrics as m;
+    let tk = theme::t();
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(tk.text_2.into())
+                .hover_foreground(tk.text.into())
+                .hover(gpui::transparent_black())
+                .active(gpui::transparent_black()),
+        )
+        .h(px(m::SETTINGS_TEXT_ACTION_H_PX))
+        .px(px(m::SETTINGS_TEXT_ACTION_PAD_X_PX))
+        .flex_none()
+        .rounded(px(m::SETTINGS_TEXT_ACTION_RADIUS_PX))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(
+            kit::label(
+                label,
+                m::SETTINGS_TEXT_ACTION_FONT_PX,
+                m::SETTINGS_TEXT_ACTION_LEADING_PX,
+            )
+            .underline(),
+        )
+}
 /// h36 r12 动作按钮（web .primaryButton/.secondaryButton）——官方 `Button`
 /// 承载 hover/active/焦点环/a11y，几何与色值钉 web 标尺（`kit.rs`）。
 /// primary = 品牌填充（暗色主题为浅底深字的反转设计）。
@@ -1974,128 +1942,259 @@ fn action_button(
         ))
 }
 
-/// 模型行的容量读数 + 就地编辑（#95 选项③）。
+/// 一行模型（web `ModelRow`）：折叠 = 一行摘要（模型 ID + 显示名称），点摘要或
+/// 「模型选项」钮换成字段；展开 = ID / 显示名称两个输入框 + 行尾「删除模型」，
+/// 字段下是「模型选项」体（容量、输入类型、推理等级）。
 ///
-/// 上游把 `contextWindow` 当 provider 声明的元数据（模型页只读展示）；
-/// rustdsh 的目录探测可能拿不到该字段（如火山 ark 的 openai-compatible
-/// 列表），此时占用表整枚不渲染。这里给用户一个手填入口：点容量 chip 展开
-/// 输入框，接受 `128K` / `131072`；空值 = 清除声明。
-fn model_capacity_row(
+/// 行是四列网格 `1fr 1fr 28 28`（gpui 没有 subgrid：行头用 flex，主区 `flex_1`
+/// + 两枚定宽钮，展开体另起一行铺满）。拖拽手柄与排序随 #42① 另补——手柄是
+/// 拖拽源的标记，没有拖拽就不画。
+fn model_row(
     app: &AppView,
     this: &Entity<AppView>,
-    provider: &str,
-    model: &str,
-    declared: &str,
+    scope: ModelRowScope,
+    ix: usize,
+    row: &EditModelRow,
     cx: &App,
-) -> Div {
+) -> Stateful<Div> {
+    use dsh_gpui::ui_metrics as m;
     let tk = theme::t();
-    let editing = app
-        .model_capacity_edit
-        .as_ref()
-        .is_some_and(|(p, m)| p == provider && m == model);
-    let resolved = dsh_gpui::capacity::resolve_capacity(declared, provider, model);
-    let label = match (declared.trim().is_empty(), resolved) {
-        (false, Some(_)) => declared.to_string(),
-        // 没声明但目录能兜底：显示兜底值并标注来源，用户才知道真值从哪来
-        (true, Some(v)) => format!("{}(目录)", dsh_gpui::capacity::format_capacity(v)),
-        (true, None) => "未声明".to_string(),
-        (false, None) => declared.to_string(),
-    };
-    let mut row = div()
+    let open = app.model_rows_open(scope).contains(&ix);
+    let dc = scope == ModelRowScope::Declare;
+    let (prefix, position) = (if dc { "dc" } else { "edit" }, ix + 1);
+    let id_text = row.id_in.read_with(cx, |s, _| s.value().trim().to_string());
+    let name_text = row.name_in.read_with(cx, |s, _| s.value().trim().to_string());
+    let hovered = !open && app.hover_model_row == Some((dc, ix));
+
+    let t_toggle = this.clone();
+    let t_hover = this.clone();
+
+    // 折叠摘要（`.modelSummary`）：ID 14/22 一级字（未命名 → 三级字的「模型 ID」
+    // 占位）+ 显示名称 13/20 二级字；两段都可收缩、单行省略。指针落在摘要上
+    // 时整行铺 hover 底（web `.modelEntry:has(.modelSummary:hover)`）。
+    let summary = div()
+        .id(SharedString::from(format!("{prefix}-model-summary-{ix}")))
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(m::MODEL_SUMMARY_GAP_PX))
+        .min_w_0()
+        .min_h(px(m::MODEL_SUMMARY_MIN_H_PX))
+        .pl(px(m::MODEL_SUMMARY_PAD_LEFT_PX))
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            t_toggle.update(cx, |v, cx| v.model_row_toggle(scope, ix, cx));
+        })
+        .on_hover(move |hovered: &bool, _, cx| {
+            let hovered = *hovered;
+            t_hover.update(cx, |v, cx| v.model_row_hover(scope, ix, hovered, cx));
+        })
         .child(
             div()
-                .flex_1()
+                .flex_grow_0()
+                .flex_shrink_1()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(theme::FONT_CAPTION))
-                .line_height(px(theme::FONT_CAPTION_LEADING))
-                .text_color(tk.text_2)
-                .child(model.to_string()),
-        );
-    // chip id 固定（同一时刻只编辑一行，不再按 provider/model 分 id——
-    // 之前每次渲染 id 都变，点击态会丢）
-    let chip_id = SharedString::from("model-capacity-chip");
-    if editing {
-        let t_save = this.clone();
-        let t_cancel = this.clone();
-        row = row
-            .child(
-                // 输入框要够宽（占位「如 128K 或 131072」不截断）；展开时
-                // 由 chip 的点击处 focus，否则键盘输入落空。
-                div().w(px(200.0)).child(Input::new(&app.model_capacity_input)),
+                .text_size(px(m::MODEL_SUMMARY_ID_FONT_PX))
+                .line_height(px(m::MODEL_SUMMARY_ID_LEADING_PX))
+                .text_color(if id_text.is_empty() { tk.text_3 } else { tk.text })
+                .child(if id_text.is_empty() { "模型 ID".to_string() } else { id_text }),
+        )
+        .when(!name_text.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_grow_0()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(m::MODEL_SUMMARY_NAME_FONT_PX))
+                    .line_height(px(m::MODEL_SUMMARY_NAME_LEADING_PX))
+                    .text_color(tk.text_2)
+                    .child(name_text),
             )
-            .child(compact_action_button(
-                SharedString::from(format!("cap-save-{provider}-{model}")),
-                "保存",
-                false,
-                cx,
-                move |_, _, cx| {
-                    t_save.update(cx, |v, cx| {
-                        v.commit_model_capacity(cx);
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(compact_action_button(
-                SharedString::from(format!("cap-cancel-{provider}-{model}")),
-                "取消",
-                false,
-                cx,
-                move |_, _, cx| {
-                    t_cancel.update(cx, |v, cx| {
-                        v.model_capacity_edit = None;
-                        cx.notify();
-                    });
-                },
-            ));
-    } else {
-        let t = this.clone();
-        let provider_owned = provider.to_string();
-        let model_owned = model.to_string();
-        let current = declared.to_string();
-        row = row.child(
+        });
+
+    // 主区（前两列）：折叠放摘要，展开放 ID / 显示名称两个字段（占位「模型 ID」/
+    // 「显示名称」设在各自的 InputState 上；宽布局不带标签——行宽恒大于 440，
+    // web 的窄容器查询在这里到不了）。
+    let main = div().flex_1().min_w_0().when(!open, |d| d.child(summary)).when(open, |d| {
+        d.flex()
+            .gap(px(m::MODEL_ENTRY_GAP_PX))
+            .child(div().flex_1().min_w_0().child(Input::new(&row.id_in).w_full()))
+            .child(div().flex_1().min_w_0().child(Input::new(&row.name_in).w_full()))
+    });
+
+    div()
+        .id(SharedString::from(format!("{prefix}-model-row-{ix}")))
+        .v_flex()
+        .rounded(px(m::MODEL_ENTRY_RADIUS_PX))
+        .border(px(0.5))
+        .border_color(tk.border_l4)
+        .pl(px(m::MODEL_ENTRY_PAD_LEFT_PX))
+        .pr(px(m::MODEL_ENTRY_PAD_RIGHT_PX))
+        .py(px(m::MODEL_ENTRY_PAD_TOP_PX))
+        .when(hovered, |d| d.bg(tk.hover))
+        .child(
             div()
-                .id(chip_id.clone())
-                .flex_none()
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(dsh_gpui::ui_metrics::RADIUS_XS_PX))
-                .border(px(0.5))
-                .border_color(tk.border_l3)
-                .text_size(px(11.0))
-                .line_height(px(16.0))
-                .text_color(tk.text_3)
-                .cursor_pointer()
-                .hover(|s| s.bg(tk.hover))
-                .child(label)
-                .on_click({
-                    let t = t.clone();
-                    move |_, window, cx| {
-                        let (p, m, cur) =
-                            (provider_owned.clone(), model_owned.clone(), current.clone());
-                        t.update(cx, |v, cx| {
-                            v.model_capacity_edit = Some((p, m));
-                            cx.notify();
-                            // 与侧栏搜索展开同序：先 notify 让输入框挂载，
-                            // 再 focus（挂载前 focus 会被丢弃）。
-                            let input = v.model_capacity_input.clone();
-                            input.update(cx, |state, cx| {
-                                state.set_value(cur, window, cx);
-                                state.focus(window, cx);
-                            });
-                        });
-                    }
-                }),
-        );
-    }
-    row
+                .flex()
+                .items_center()
+                .gap(px(m::MODEL_ENTRY_GAP_PX))
+                .child(main)
+                .child(
+                    model_icon_button(
+                        SharedString::from(format!("{prefix}-row-chev-{ix}")),
+                        Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .size(px(m::SETTINGS_FOLD_CHEVRON_PX)),
+                        SharedString::from(format!("模型选项 {position}")),
+                        "模型选项".into(),
+                        false,
+                        cx,
+                        {
+                            let t_toggle = this.clone();
+                            move |_, _, cx| t_toggle.update(cx, |v, cx| v.model_row_toggle(scope, ix, cx))
+                        },
+                    )
+                    .aria_expanded(open),
+                )
+                .child(
+                    model_icon_button(
+                        SharedString::from(format!("{prefix}-row-del-{ix}")),
+                        Icon::default().path("icons/trash.svg").size(px(14.0)),
+                        SharedString::from(format!("删除模型 {position}")),
+                        "删除模型".into(),
+                        true,
+                        cx,
+                        {
+                            let t_remove = this.clone();
+                            move |_, _, cx| t_remove.update(cx, |v, cx| v.model_row_remove(scope, ix, cx))
+                        },
+                    ),
+                ),
+        )
+        .when(open, |d| d.child(model_advanced(this, scope, ix, row, cx)))
 }
 
+/// 模型行的 28×28 图标钮（web `.iconButton`：无边框、R-sm、三级字；hover 铺底
+/// 并升一级字；删除钮 hover 换危险底 + 错误色字）。字形随按钮前景走（含 hover
+/// 升色）；无障碍名与提示照 web 的 `aria-label` / `title`。
+#[allow(clippy::too_many_arguments)]
+fn model_icon_button(
+    id: SharedString,
+    icon: impl IntoElement,
+    label: SharedString,
+    tooltip: SharedString,
+    danger: bool,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    use dsh_gpui::ui_metrics as m;
+    let tk = theme::t();
+    let variant = if danger {
+        ButtonCustomVariant::new(cx)
+            .foreground(tk.text_3.into())
+            .hover_foreground(tk.error.into())
+            .hover(tk.danger_hover)
+            .active(tk.danger_hover)
+    } else {
+        kit::quiet_hover_fg(cx, tk.text_3, tk.text)
+    };
+    Button::new(id)
+        .custom(variant)
+        .size(px(m::MODEL_ROW_BUTTON_PX))
+        .flex_none()
+        .p_0()
+        .rounded(px(m::RADIUS_SM_PX))
+        .cursor_pointer()
+        .accessibility_label(label)
+        .tooltip(tooltip)
+        .on_click(on_click)
+        .child(icon)
+}
+
+/// `.modelField`：标签（`.modelFieldLabel` 12/18 三级字）+ 控件，gap 6；占网格的
+/// 一列（两列并排时各半）。
+fn model_field(label: &'static str, control: impl IntoElement) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    div()
+        .flex_1()
+        .min_w_0()
+        .v_flex()
+        .gap(px(m::MODEL_FIELD_GAP_PX))
+        .child(model_field_label(label))
+        .child(control)
+}
+
+fn model_field_label(text: impl Into<SharedString>) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    div()
+        .text_size(px(m::MODEL_FIELD_LABEL_FONT_PX))
+        .line_height(px(m::MODEL_FIELD_LABEL_LEADING_PX))
+        .text_color(theme::t().text_3)
+        .child(text.into())
+}
+
+/// `.modelEmpty`：12 内距、1px l3 虚线、R-lg 的三级字说明段（12/18）。
+fn model_empty(text: impl Into<SharedString>) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    div()
+        .p(px(m::MODEL_EMPTY_PAD_PX))
+        .rounded(px(m::MODEL_EMPTY_RADIUS_PX))
+        .border_1()
+        .border_dashed()
+        .border_color(theme::t().border_l3)
+        .text_size(px(m::MODEL_EMPTY_FONT_PX))
+        .line_height(px(m::MODEL_EMPTY_LEADING_PX))
+        .text_color(theme::t().text_3)
+        .child(text.into())
+}
+
+/// `.addModelButton`（「添加模型」）：h32、pad 0 10、0.5px l3 描边、R-md、12/18
+/// 一级字、加号 14 与文字 gap 6、上距 4、贴起边（不拉伸）。官方 `Button` 承载
+/// hover / 焦点环 / 激活。web 的 `align-self: flex-start` gpui 没有（纵向 flex
+/// 的子元素在交叉轴上默认拉伸），包一层横向 flex 行让钮按内容宽。
+fn add_model_button(
+    id: &'static str,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    let tk = theme::t();
+    let button = Button::new(id)
+        .custom(kit::quiet(cx, tk.text))
+        .h(px(m::ADD_MODEL_BUTTON_H_PX))
+        .px(px(m::ADD_MODEL_BUTTON_PAD_X_PX))
+        .flex_none()
+        .rounded(px(m::ADD_MODEL_BUTTON_RADIUS_PX))
+        .border(px(0.5))
+        .border_color(tk.border_l3)
+        .bg(gpui::transparent_black())
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(m::ADD_MODEL_BUTTON_GAP_PX))
+                .child(
+                    Icon::default()
+                        .path("icons/plus.svg")
+                        .size(px(m::ADD_MODEL_BUTTON_ICON_PX)),
+                )
+                .child(kit::label(
+                    "添加模型",
+                    m::ADD_MODEL_BUTTON_FONT_PX,
+                    m::ADD_MODEL_BUTTON_LEADING_PX,
+                )),
+        );
+    div()
+        .flex()
+        .items_center()
+        .mt(px(m::ADD_MODEL_BUTTON_MARGIN_TOP_PX))
+        .child(button)
+}
 /// 紧凑档行内按钮（web `Button.sm`：高 28、pad 0 10、R8、12/18）——
 /// 提供方行卡的编辑/删除，不占页脚 md 档的尺寸。`danger` 走 web
 /// `.dangerButton`：无描边、错误色文字、红色 hover 底。
@@ -2127,24 +2226,6 @@ fn compact_action_button(
             m::SETTINGS_BUTTON_SM_FONT_PX,
             m::SETTINGS_BUTTON_SM_LEADING_PX,
         ))
-}
-
-/// h28 linkButton（web .linkButton：透明、12/18 tertiary、hover 白8% + 二级字）。
-fn link_button(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    cx: &App,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Button {
-    let tk = theme::t();
-    Button::new(id)
-        .custom(kit::quiet_hover_fg(cx, tk.text_3, tk.text_2))
-        .h(px(28.0))
-        .px(px(10.0))
-        .rounded(px(14.0))
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(kit::label(label, theme::FONT_CAPTION, theme::FONT_CAPTION_LEADING))
 }
 
 /// 添加区虚线按钮（web .addButton：等宽、h44、r16、l3 虚线、+ 图标）。
@@ -2216,46 +2297,38 @@ fn fetch_error_line(message: &str) -> Div {
         .child(message.to_string())
 }
 
-/// web ModelListEditor 的 fetch linkButton：busy 显「正在询问提供方…」；
-/// 不可探测（API 地址为空）时禁用——web 以 title 提示 fetchNeedsBaseUrl，
-/// 此处无 tooltip 通道，禁用态同款置灰。几何照抄上游 ModelsSection
-/// `.linkButton`：高 28、pad 0 10px、`--dsw-radius-sm`（R8）、12px 字、
-/// hover 变 label-secondary + hover 底。官方 `Button` 的 disabled 态承载
-/// 禁用语义（不可点、a11y disabled）；禁用外观由实例样式的三级字钉住。
-fn fetch_link(app: &AppView, this: &Entity<AppView>, target: &FetchTarget, cx: &App) -> Button {
-    use dsh_gpui::ui_metrics as fm;
-    let tk = theme::t();
+/// web ModelListEditor 节头的获取钮：`Button variant="outline" size="sm"`，右对齐
+/// （`.foldActions`）；busy 显「正在询问提供商…」并禁用；不可探测（没有 API
+/// 地址）时禁用，提示说明原因（web 的 `title` = `fetchNeedsBaseUrl`）。点下去用
+/// 表单里当前的地址 / 密钥问端点，成功后弹候选层。
+fn fetch_button(app: &AppView, this: &Entity<AppView>, target: &FetchTarget, cx: &App) -> Button {
     let busy = app.fetch_pending.as_ref() == Some(target);
     let askable = app.fetch_askable(target, cx);
     let key = match target {
         FetchTarget::Declare => "declare".to_string(),
         FetchTarget::Edit(id) => format!("edit-{id}"),
     };
-    let button = Button::new(SharedString::from(format!("fetch-models-{key}")))
-        .custom(kit::quiet_hover_fg(cx, tk.text_3, tk.text_2))
-        .h(px(fm::LINK_BUTTON_H_PX))
-        .px(px(fm::LINK_BUTTON_PAD_X_PX))
-        .rounded(px(fm::LINK_BUTTON_RADIUS_PX))
-        .cursor_pointer()
-        .child(kit::label(
-            if busy { "正在询问提供方…" } else { "获取可用模型" },
-            fm::LINK_BUTTON_FONT_PX,
-            fm::LINK_BUTTON_LEADING_PX,
-        ));
-    if busy || !askable {
-        button.disabled(true).cursor_default()
-    } else {
-        let t = this.clone();
-        let target = target.clone();
-        button.on_click(move |_, window, cx| {
-            t.update(cx, |v, cx| v.fetch_models(target.clone(), cx));
+    let run = {
+        let t_run = this.clone();
+        let target_run = target.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            t_run.update(cx, |v, cx| v.fetch_models(target_run.clone(), cx));
             // web fetchModels 前 setCandidateQuery('')：搜索词清空。
-            let query = t.read_with(cx, |v, _| v.fetch_query.clone());
+            let query = t_run.read_with(cx, |v, _| v.fetch_query.clone());
             query.update(cx, |s: &mut InputState, cx| s.set_value("", window, cx));
-        })
-    }
+        }
+    };
+    let id = SharedString::from(format!("fetch-models-{key}"));
+    let label = if busy { "正在询问提供商…" } else { "获取可用模型" };
+    let button = if busy || !askable {
+        compact_action_button(id, label, false, cx, |_, _, _| {})
+            .disabled(true)
+            .cursor_default()
+    } else {
+        compact_action_button(id, label, false, cx, run)
+    };
+    button.when(!busy && !askable, |b| b.tooltip("请先填写 API 地址，再获取。"))
 }
-
 /// 候选行勾选框（web 原生 checkbox 的等价物：14px 圆角方，勾选填充反色）。
 fn fetch_check(picked: bool) -> Div {
     let tk = theme::t();
@@ -2397,104 +2470,166 @@ pub(crate) fn fetch_body(app: &AppView, this: &Entity<AppView>, cx: &App) -> Any
 }
 
 
-/// 行展开「输入类型」复选框（官方 ☑ 样式：14px 方框；文本恒选禁用态）。
-
-/// 行展开「推理等级」开关（官方 toggle：36×20 胶囊 + 白钮；开 = accent）。
-
-
-/// 编辑卡行展开体（官方 ModelListEditor 展开区：上下文窗口 | 最大输出
-/// token 数 双列 + 输入类型复选框（文本恒选）+ 推理等级开关 + 声明行）。
-#[allow(clippy::too_many_arguments)]
-fn edit_row_expanded(
-    _app: &AppView,
+/// 「模型选项」体（web `.modelAdvanced`：row-gap 16、pad(16,0,6)，占行的两列）：
+/// 上下文窗口 / 最大输出两个容量字段并排（占位设在 InputState 上：目录兜底的
+/// 数或「使用提供商默认值」），下面是输入类型与推理等级。
+fn model_advanced(
     this: &Entity<AppView>,
+    scope: ModelRowScope,
+    ix: usize,
+    row: &EditModelRow,
+    cx: &App,
+) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    let reason_on = !row.reason_in.read_with(cx, |s, _| s.value().trim().is_empty());
+    let image_on = row.modalities.iter().any(|kind| kind == "image");
+    div()
+        .w_full()
+        .v_flex()
+        .gap(px(m::MODEL_ADVANCED_ROW_GAP_PX))
+        .pt(px(m::MODEL_ADVANCED_PAD_TOP_PX))
+        .pb(px(m::MODEL_ADVANCED_PAD_BOTTOM_PX))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(m::MODEL_ENTRY_GAP_PX))
+                .child(model_field("上下文窗口", Input::new(&row.ctx_in).w_full()))
+                .child(model_field("最大输出 token 数", Input::new(&row.max_in).w_full())),
+        )
+        .child(model_input_types(this, scope, ix, image_on))
+        .child(model_reasoning(this, scope, ix, row, reason_on, cx))
+}
+
+/// 「输入类型」（web `ModelInputTypes` 的 fieldset：图例 12/18 三级字，图例下 6；
+/// 下方 gap 16、最小高 32 的两个官方复选框）。web 的「文本」只在它是唯一勾选项
+/// 时禁用（图片也勾着时可以取消文本）；本仓的模态只落盘、引擎不据此改请求，
+/// 文本恒选恒禁用——取消文本没有可观察的效果，不给假开关。
+fn model_input_types(
+    this: &Entity<AppView>,
+    scope: ModelRowScope,
+    ix: usize,
+    image_on: bool,
+) -> Div {
+    use dsh_gpui::ui_metrics as m;
+    let prefix = if scope == ModelRowScope::Declare { "dc" } else { "edit" };
+    let t_img = this.clone();
+    div()
+        .v_flex()
+        .child(model_field_label("输入类型").mb(px(m::MODEL_FIELD_GAP_PX)))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(m::MODEL_INPUT_CHOICES_GAP_PX))
+                .min_h(px(m::MODEL_INPUT_CHOICES_MIN_H_PX))
+                .child(
+                    Checkbox::new(SharedString::from(format!("{prefix}-row-text-{ix}")))
+                        .checked(true)
+                        .label("文本")
+                        .disabled(true),
+                )
+                .child(
+                    Checkbox::new(SharedString::from(format!("{prefix}-row-image-{ix}")))
+                        .checked(image_on)
+                        .label("图片")
+                        .on_click(move |_checked, _, cx| {
+                            t_img.update(cx, |v, cx| v.model_row_toggle_image(scope, ix, cx));
+                        }),
+                ),
+        )
+}
+
+/// 推理等级说明（上游 `modelReasoningHelpText`，逐字）。
+const REASONING_HELP_TEXT: &str = "API 参数值会写入请求的推理强度字段（如 OpenAI 的 reasoning_effort），默认与档位名相同；如有不同，以模型提供商的 API 文档为准。只有模型支持关闭思考时才添加 Off。它的参数值可以留空：留空时发送 API 协议自带的关闭指令，协议没有则不发送；填写后，接受参数值的协议会原样发送。";
+
+/// 「推理等级」（web `ModelReasoningEfforts`）：头行是图例文字 +「?」说明钮
+/// （图例与钮 gap 6）和靠右的开关（头行 gap 8、两端对齐），组内 gap 6。开关
+/// 之下 web 是逐档的「档位 | API 参数值 | 删除」表格（#42② 待定向）——本仓现
+/// 为单行声明输入（`off,low,medium,high`；自定义发送值写作 `low=low_v2`）。
+#[allow(clippy::too_many_arguments)]
+fn model_reasoning(
+    this: &Entity<AppView>,
+    scope: ModelRowScope,
     ix: usize,
     row: &EditModelRow,
     reason_on: bool,
-    image_on: bool,
+    cx: &App,
 ) -> Div {
-    let tk = theme::t();
-    let t_reason = this.clone();
-    let t_img = this.clone();
-    let caption = |text: &'static str| {
-        div()
-            .text_size(px(theme::FONT_CAPTION))
-            .line_height(px(theme::FONT_CAPTION_LEADING))
-            .text_color(tk.text_2)
-            .child(text)
-    };
-    // gpui-component Checkbox（web 原生复选框等价）：文本恒选禁用态，
-    // 图片可点切换（on_click &bool=点击后的状态）
-    let modal_label = |text: &'static str, on: bool, disabled: bool,
-                       this: &Entity<AppView>, ix: usize| {
-        let mut cb = Checkbox::new(SharedString::from(format!("edit-row-{text}-{ix}")))
-            .checked(on)
-            .label(text)
-            .when(disabled, |c| c.disabled(true));
-        if !disabled {
-            let t = this.clone();
-            cb = cb.on_click(move |_checked, _, cx| {
-                t.update(cx, |v, cx| v.edit_toggle_row_image(ix, cx));
-            });
-        }
-        cb
-    };
+    use dsh_gpui::ui_metrics as m;
+    let prefix = if scope == ModelRowScope::Declare { "dc" } else { "edit" };
     div()
         .v_flex()
-        .gap(px(8.0))
-        .pt_1()
-        // 双列：上下文窗口 | 最大输出 token 数
-        .child(
-            div()
-                .flex()
-                .gap(px(10.0))
-                .child(field("上下文窗口", Input::new(&row.ctx_in).w_full()))
-                .child(field("最大输出 token 数", Input::new(&row.max_in).w_full())),
-        )
-        // 输入类型：文本恒选（禁用态），图片勾选切换
+        .gap(px(m::MODEL_REASONING_GAP_PX))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .child(caption("输入类型"))
-                .child(modal_label("文本", true, true, this, ix))
-                .child(modal_label("图片", image_on, false, this, ix)),
-        )
-        // 推理等级：开关 + 声明行（开=写入默认档；声明行可写显式值）
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(caption("推理等级"))
+                .justify_between()
+                .gap(px(m::MODEL_REASONING_HEAD_GAP_PX))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .child({
-                            let t_sw = t_reason.clone();
-                            Switch::new(SharedString::from(format!("edit-row-reason-{ix}")))
-                                .checked(reason_on)
-                                .on_click(move |_, window, cx| {
-                                    let ix = ix;
-                                    t_sw.update(cx, |v, cx| {
-                                        v.edit_toggle_row_reasoning(ix, window, cx)
-                                    });
-                                })
-                        })
-                        .child(
-                            div()
-                                .text_size(px(theme::FONT_CAPTION))
-                                .text_color(tk.text_3)
-                                .child("(?)"),
-                        ),
+                        .gap(px(6.0))
+                        .child(model_field_label("推理等级"))
+                        .child(help_button(
+                            SharedString::from(format!("{prefix}-row-reason-help-{ix}")),
+                            "推理等级说明",
+                            REASONING_HELP_TEXT,
+                            cx,
+                        )),
+                )
+                .child(
+                    Switch::new(SharedString::from(format!("{prefix}-row-reason-{ix}")))
+                        .checked(reason_on)
+                        .on_click({
+                            let t_sw = this.clone();
+                            move |_, window, cx| {
+                                t_sw.update(cx, |v, cx| {
+                                    v.model_row_toggle_reasoning(scope, ix, window, cx)
+                                });
+                            }
+                        }),
                 ),
         )
         .when(reason_on, |d| {
-            d.child(Input::new(&row.reason_in).w_full()).child(hint(
-                "档位声明：off,low,medium,high；自定义发送值写作 low=low_v2。",
-            ))
+            d.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&row.reason_in).w_full()),
+            )
+            .child(hint("档位声明：off,low,medium,high；自定义发送值写作 low=low_v2。"))
         })
+}
+
+/// `.helpButton`：16×16 圆钮，0.5px l3 描边、三级字 11/15 的「?」；hover 升一级
+/// 字。提示在右侧、不设延迟（web `Tooltip side="right" delayMs={0}`），长文案限宽
+/// 折行。官方 `Button` 承载焦点环与提示。
+fn help_button(id: SharedString, label: &'static str, text: &'static str, cx: &App) -> Button {
+    let tk = theme::t();
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(tk.border_l3)
+                .foreground(tk.text_3.into())
+                .hover_foreground(tk.text.into())
+                .hover(gpui::transparent_black())
+                .active(gpui::transparent_black()),
+        )
+        .size(px(16.0))
+        .flex_none()
+        .p_0()
+        .rounded_full()
+        .border(px(0.5))
+        .border_color(tk.border_l3)
+        .bg(gpui::transparent_black())
+        .accessibility_label(label)
+        .tooltip(text)
+        .tooltip_placement(Placement::Right)
+        .tooltip_show_delay(std::time::Duration::ZERO)
+        .tooltip_max_width(px(280.0))
+        .child(kit::label("?", 11.0, 15.0))
 }

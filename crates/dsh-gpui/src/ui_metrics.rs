@@ -194,6 +194,46 @@ pub const FILES_SEARCH_INFO_TIP_DELAY_MS: u64 = 300;
 pub const FILES_SEARCH_FAILURE_GAP_PX: f32 = 6.0;
 pub const FILES_SEARCH_FAILURE_PAD_BOTTOM_PX: f32 = 6.0;
 pub const FILES_SEARCH_RETRY_MARGIN_L_PX: f32 = 10.0;
+// 搜索设置面板（上游 `.settings`）浮在树体之上：绝对定位，top = 搜索栏高
+//（42）、right / bottom / left 8，列向 flex、min-height 0，内距 6px 4px 6px
+// 10px，底色 base、R-lg、elevation-prominent 投影。`.settingsHeader` gap 2；
+// `.settingsTitle` flex 1、字重 500；头部「还原」「关闭」与规则行删除钮是 `.tool`
+//（28×28、15px 字形，提示在下方、默认延迟）。`.settingsDescription` margin
+// 0 0 4、pr 6、三级字、12px。
+// `.rule`（规则行、忽略文件开关行、添加行同一高度）：gap 6、min-height 32、
+// padding 0 0 0 2、上边线 0.5px l3；`.addRule` pr 6，聚焦时上边线换
+// business-primary；`.settingsError` margin 0 0 4、error-primary、12px；`.rules`
+// flex 1、min-height 0——只有列表滚动，头部与添加行不动。
+// `.ruleLabel` gap 6；`.ruleCheck` 14×14、margin 0 1px；`.ruleName` padding
+// 6px 0，关掉的规则名字用三级字。
+// 面板、搜索框与规则名字都继承 `.navigator` 的字号：
+// `font-size: var(--dsh-content-font-size-secondary, 13px); line-height: 1.5`
+//（`.searchInput` / `.ruleInput` 都是 `font: inherit`）。官方 Input 默认 14px，
+// 调用处显式钉回 13。
+pub const FILES_SEARCH_FONT_PX: f32 = 13.0;
+pub const FILES_SEARCH_LINE_HEIGHT_PX: f32 = 19.5;
+pub const FILES_SEARCH_SETTINGS_INSET_PX: f32 = 8.0;
+pub const FILES_SEARCH_SETTINGS_PAD_TOP_PX: f32 = 6.0;
+pub const FILES_SEARCH_SETTINGS_PAD_RIGHT_PX: f32 = 4.0;
+pub const FILES_SEARCH_SETTINGS_PAD_BOTTOM_PX: f32 = 6.0;
+pub const FILES_SEARCH_SETTINGS_PAD_LEFT_PX: f32 = 10.0;
+pub const FILES_SEARCH_SETTINGS_RADIUS_PX: f32 = RADIUS_LG_PX;
+pub const FILES_SEARCH_SETTINGS_HEADER_GAP_PX: f32 = 2.0;
+pub const FILES_SEARCH_SETTINGS_TITLE_WEIGHT: f32 = 500.0;
+pub const FILES_SEARCH_SETTINGS_DESC_MARGIN_BOTTOM_PX: f32 = 4.0;
+pub const FILES_SEARCH_SETTINGS_DESC_PAD_RIGHT_PX: f32 = 6.0;
+pub const FILES_SEARCH_SETTINGS_DESC_FONT_PX: f32 = 12.0;
+pub const FILES_SEARCH_RULE_MIN_H_PX: f32 = 32.0;
+pub const FILES_SEARCH_RULE_GAP_PX: f32 = 6.0;
+pub const FILES_SEARCH_RULE_PAD_LEFT_PX: f32 = 2.0;
+pub const FILES_SEARCH_RULE_BORDER_TOP_PX: f32 = 0.5;
+pub const FILES_SEARCH_ADD_PAD_RIGHT_PX: f32 = 6.0;
+pub const FILES_SEARCH_ADD_ICON_PX: f32 = 16.0;
+pub const FILES_SEARCH_ERROR_MARGIN_BOTTOM_PX: f32 = 4.0;
+pub const FILES_SEARCH_ERROR_FONT_PX: f32 = 12.0;
+pub const FILES_SEARCH_RULE_CHECK_PX: f32 = 14.0;
+pub const FILES_SEARCH_RULE_CHECK_MARGIN_X_PX: f32 = 1.0;
+pub const FILES_SEARCH_RULE_NAME_PAD_Y_PX: f32 = 6.0;
 
 // ---- 设置导航激活项填充（上游 design-platform.css 的色彩 token）----
 //
@@ -925,6 +965,51 @@ mod tests {
         assert_eq!(FILES_SEARCH_FAILURE_GAP_PX, 6.0);
         assert_eq!(FILES_SEARCH_FAILURE_PAD_BOTTOM_PX, 6.0);
         assert_eq!(FILES_SEARCH_RETRY_MARGIN_L_PX, 10.0);
+    }
+
+    #[test]
+    fn files_search_settings_panel_matches_upstream() {
+        // .navigator：13px / 1.5——面板、搜索框、规则名字都继承
+        assert_eq!(FILES_SEARCH_FONT_PX, 13.0);
+        assert_eq!(FILES_SEARCH_LINE_HEIGHT_PX, 19.5);
+        // .settings：top = 搜索栏高、四边内缩 8、内距 6px 4px 6px 10px、R-lg
+        assert_eq!(FILES_SEARCH_SETTINGS_INSET_PX, 8.0);
+        assert_eq!(FILES_SEARCH_SETTINGS_PAD_TOP_PX, 6.0);
+        assert_eq!(FILES_SEARCH_SETTINGS_PAD_RIGHT_PX, 4.0);
+        assert_eq!(FILES_SEARCH_SETTINGS_PAD_BOTTOM_PX, 6.0);
+        assert_eq!(FILES_SEARCH_SETTINGS_PAD_LEFT_PX, 10.0);
+        assert_eq!(FILES_SEARCH_SETTINGS_RADIUS_PX, RADIUS_LG_PX);
+        assert_eq!(FILES_SEARCH_SETTINGS_RADIUS_PX, 16.0);
+        // .settingsHeader gap 2；.settingsTitle 字重 500
+        assert_eq!(FILES_SEARCH_SETTINGS_HEADER_GAP_PX, 2.0);
+        assert_eq!(FILES_SEARCH_SETTINGS_TITLE_WEIGHT, 500.0);
+        // .settingsDescription：margin 0 0 4、pr 6、12px
+        assert_eq!(FILES_SEARCH_SETTINGS_DESC_MARGIN_BOTTOM_PX, 4.0);
+        assert_eq!(FILES_SEARCH_SETTINGS_DESC_PAD_RIGHT_PX, 6.0);
+        assert_eq!(FILES_SEARCH_SETTINGS_DESC_FONT_PX, 12.0);
+        // .rule：gap 6、min-height 32、pl 2、上边线 0.5px；.addRule pr 6、加号 16
+        assert_eq!(FILES_SEARCH_RULE_MIN_H_PX, 32.0);
+        assert_eq!(FILES_SEARCH_RULE_GAP_PX, 6.0);
+        assert_eq!(FILES_SEARCH_RULE_PAD_LEFT_PX, 2.0);
+        assert_eq!(FILES_SEARCH_RULE_BORDER_TOP_PX, 0.5);
+        assert_eq!(FILES_SEARCH_ADD_PAD_RIGHT_PX, 6.0);
+        assert_eq!(FILES_SEARCH_ADD_ICON_PX, 16.0);
+        // .settingsError：margin 0 0 4、12px
+        assert_eq!(FILES_SEARCH_ERROR_MARGIN_BOTTOM_PX, 4.0);
+        assert_eq!(FILES_SEARCH_ERROR_FONT_PX, 12.0);
+        // .ruleLabel gap 6；.ruleCheck 14×14、margin 0 1px；.ruleName padding 6px 0
+        assert_eq!(FILES_SEARCH_RULE_CHECK_PX, 14.0);
+        assert_eq!(FILES_SEARCH_RULE_CHECK_MARGIN_X_PX, 1.0);
+        assert_eq!(FILES_SEARCH_RULE_NAME_PAD_Y_PX, 6.0);
+        // 勾选框到名字的间距：1 + 14 + 1 + 6 = 22，官方 Checkbox（14 指示框 +
+        // gap 8）落点相同
+        assert_eq!(
+            FILES_SEARCH_RULE_CHECK_MARGIN_X_PX * 2.0 + FILES_SEARCH_RULE_CHECK_PX + FILES_SEARCH_RULE_GAP_PX,
+            22.0
+        );
+        // 头部与删除钮沿用 .tool：28×28、15px 字形
+        assert_eq!(FILES_TOOL_SIZE_PX, 28.0);
+        assert_eq!(FILES_TOOL_GLYPH_PX, 15.0);
     }
 
     #[test]

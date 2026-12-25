@@ -7,6 +7,9 @@
 //! - 扫描集有上限（`SEARCH_MAX_ENTRIES`，默认 2000 个文件）：按名排序的深度优先
 //!   遍历，收满即停并报「不完整」；目录读不了也报「不完整」；
 //! - 返回条数有上限（`SEARCH_MAX_RESULTS`，默认 512），超过时报「截断」；
+//! - 排除规则由调用方给启用的路径表（[`crate::search_rules`]）：不含 `/` 的
+//!   排除任意深度的同名文件或目录，含 `/` 的只排除那一个工作区相对路径；路径
+//!   按字面比较、区分大小写（上游是 ripgrep 的 `--glob '!…'`，同样区分）；
 //! - 遍历在后台线程上跑（上游是 rg 子进程）：新的查询或偏好变化会中止在跑的
 //!   遍历并在答复到达时丢弃；超时（`SEARCH_TIMEOUT`）按失败处理。
 //!
@@ -29,31 +32,8 @@ pub const SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 /// （海量的空目录或被忽略规则滤成空的目录）卡住界面。
 const WALK_HARD_LIMIT: usize = 50_000;
 
-/// 默认排除规则（上游 `defaultRules`）：版本控制 / 包管理 / 构建产物目录，以及
-/// macOS 与 Windows 写入的元数据。不含 `/` 的规则匹配任意深度的同名文件或目录。
-pub const DEFAULT_EXCLUDED_NAMES: &[&str] = &[
-    ".git",
-    ".hg",
-    ".next",
-    ".pnpm-store",
-    ".svn",
-    ".turbo",
-    ".yarn",
-    "build",
-    "coverage",
-    "dist",
-    "node_modules",
-    ".DS_Store",
-    ".Spotlight-V100",
-    ".Trashes",
-    ".fseventsd",
-    "Thumbs.db",
-    "desktop.ini",
-    "$RECYCLE.BIN",
-    "System Volume Information",
-];
-
-/// 版本控制元数据目录：永不贡献文件，也不被推导为结果目录（上游 `VCS_NAMES`）。
+/// 版本控制元数据目录：永不贡献文件，也不被推导为结果目录（上游 `VCS_NAMES`），
+/// 用户在设置里也排除不掉它们。
 const VCS_NAMES: &[&str] = &[".git", ".svn", ".hg", ".bzr", ".jj", ".sl"];
 
 /// 隐藏项：名字以 `.` 开头（上游 `isHiddenEntry`）。
@@ -61,16 +41,24 @@ pub fn is_hidden_entry(name: &str) -> bool {
     name.starts_with('.')
 }
 
-/// 条目是否被默认规则排除。`rel_path` 是以 `/` 分隔的工作区相对路径。
-pub fn is_excluded(name: &str, rel_path: &str) -> bool {
+/// 条目是否被排除规则排除。`rules` 是当前启用的规则路径
+/// （[`crate::search_rules::enabled_paths`]）：不含 `/` 的规则匹配任意深度的
+/// 同名文件或目录，含 `/` 的规则匹配那一个工作区相对路径（`rel_path`，以 `/`
+/// 分隔）——排除目录时其内容一并略过。
+pub fn is_excluded(name: &str, rel_path: &str, rules: &[&str]) -> bool {
+    excluded_in(name, rel_path, rules.iter().copied())
+}
+
+/// [`is_excluded`] 的本体：规则以迭代器给出（遍历器里持有的是自有的规则表）。
+fn excluded_in<'a>(name: &str, rel_path: &str, mut rules: impl Iterator<Item = &'a str>) -> bool {
     if VCS_NAMES.contains(&name) {
         return true;
     }
-    DEFAULT_EXCLUDED_NAMES.iter().any(|rule| {
+    rules.any(|rule| {
         if rule.contains('/') {
-            *rule == rel_path
+            rule == rel_path
         } else {
-            *rule == name
+            rule == name
         }
     })
 }
@@ -98,16 +86,18 @@ fn relative_path(path: &std::path::Path, root: &std::path::Path) -> String {
 
 /// 遍历工作区，收集可搜索的文件。
 ///
-/// 隐藏项是否参与、忽略文件是否生效由两个开关决定（上游的「眼睛」与「遵循忽略
-/// 文件」）。`cancelled` 在遍历中途反复询问，为真即停并报「已取消」——新的
-/// 查询或偏好变化会中止正在运行的搜索（上游 AbortSignal）。
+/// 隐藏项是否参与、忽略文件是否生效由两个开关决定（上游的「眼睛」与「尊重忽略
+/// 文件」），`rules` 是启用的排除规则路径（设置面板里增删与开关的那张表）。
+/// `cancelled` 在遍历中途反复询问，为真即停并报「已取消」——新的查询或偏好
+/// 变化会中止正在运行的搜索（上游 AbortSignal）。
 pub fn index_workspace_files(
     root: &str,
     show_hidden: bool,
     respect_gitignore: bool,
+    rules: &[&str],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<FileSearchIndex, (FilesErrorKind, String)> {
-    collect_files(root, show_hidden, respect_gitignore, SEARCH_MAX_ENTRIES, cancelled)
+    collect_files(root, show_hidden, respect_gitignore, rules, SEARCH_MAX_ENTRIES, cancelled)
 }
 
 /// 遍历被中止时的失败文案（调用方按代际丢弃，不展示）。
@@ -123,6 +113,7 @@ fn collect_files(
     root: &str,
     show_hidden: bool,
     respect_gitignore: bool,
+    rules: &[&str],
     max_entries: usize,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<FileSearchIndex, (FilesErrorKind, String)> {
@@ -130,6 +121,8 @@ fn collect_files(
     let root_canon = std::fs::canonicalize(root)
         .map_err(|e| (FilesErrorKind::Unavailable, e.to_string()))?;
     let mut builder = WalkBuilder::new(&root_canon);
+    // 遍历器的过滤器要求 `'static`：规则表自有一份搬进去
+    let owned_rules: Vec<String> = rules.iter().map(|rule| rule.to_string()).collect();
     builder
         .hidden(!show_hidden)
         .parents(respect_gitignore)
@@ -148,7 +141,11 @@ fn collect_files(
                 let name = entry.file_name().to_string_lossy();
                 // 根目录自身不排除
                 entry.depth() == 0
-                    || !is_excluded(&name, &relative_path(entry.path(), &root_canon))
+                    || !excluded_in(
+                        &name,
+                        &relative_path(entry.path(), &root_canon),
+                        owned_rules.iter().map(String::as_str),
+                    )
             }
         });
     let mut files = Vec::new();
@@ -255,7 +252,7 @@ pub struct SearchFilters {
     pub hidden_left_out: bool,
     /// 至少启用了一条排除规则（默认规则表即算）
     pub excluded: bool,
-    /// 遵循忽略文件
+    /// 尊重忽略文件
     pub ignored: bool,
 }
 
@@ -321,15 +318,70 @@ mod tests {
 
     #[test]
     fn default_rules_exclude_by_name_or_by_path() {
-        assert!(is_excluded("node_modules", "node_modules"));
-        assert!(is_excluded("node_modules", "a/b/node_modules"));
-        assert!(is_excluded("Thumbs.db", "x/Thumbs.db"));
-        assert!(is_excluded(".git", ".git"));
+        let rules = crate::search_rules::default_rules();
+        let paths = crate::search_rules::enabled_paths(&rules);
+        assert!(is_excluded("node_modules", "node_modules", &paths));
+        assert!(is_excluded("node_modules", "a/b/node_modules", &paths));
+        assert!(is_excluded("Thumbs.db", "x/Thumbs.db", &paths));
+        assert!(is_excluded(".git", ".git", &paths));
         // 不是规则里的名字
-        assert!(!is_excluded("target", "target"));
-        assert!(!is_excluded("build.md", "build.md"));
+        assert!(!is_excluded("target", "target", &paths));
+        assert!(!is_excluded("build.md", "build.md", &paths));
         assert!(is_hidden_entry(".env"));
         assert!(!is_hidden_entry("env"));
+    }
+
+    #[test]
+    fn rules_follow_the_enabled_list() {
+        // 规则表可以空：只剩 VCS 目录永远排除
+        assert!(is_excluded(".jj", "a/.jj", &[]));
+        assert!(!is_excluded("node_modules", "node_modules", &[]));
+
+        // 关掉的规则不再排除
+        let rules = crate::search_rules::set_rule_enabled(
+            &crate::search_rules::default_rules(),
+            "node_modules",
+            false,
+        );
+        let paths = crate::search_rules::enabled_paths(&rules);
+        assert!(!is_excluded("node_modules", "node_modules", &paths));
+        assert!(is_excluded("dist", "dist", &paths));
+
+        // 含 `/` 的规则只排除那一个路径；遍历在目录处剪枝，其下的文件不会再被看到
+        let custom = crate::search_rules::add_rule(&rules, "src\\generated\\").unwrap();
+        let paths = crate::search_rules::enabled_paths(&custom);
+        assert!(is_excluded("generated", "src/generated", &paths));
+        assert!(!is_excluded("generated", "lib/generated", &paths));
+        assert!(!is_excluded("a.rs", "src/generated/a.rs", &paths));
+    }
+
+    #[test]
+    fn walk_prunes_excluded_directories() {
+        let dir = std::env::temp_dir().join(format!("dsh-search-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("keep")).unwrap();
+        std::fs::create_dir_all(dir.join("skip/deep")).unwrap();
+        std::fs::create_dir_all(dir.join("a/skip")).unwrap();
+        std::fs::write(dir.join("keep/a.rs"), "").unwrap();
+        std::fs::write(dir.join("skip/deep/b.rs"), "").unwrap();
+        std::fs::write(dir.join("a/skip/c.rs"), "").unwrap();
+
+        let root = dir.to_string_lossy().to_string();
+        let rules = crate::search_rules::add_rule(&[], "skip").unwrap();
+        let index = index_workspace_files(&root, false, true, &crate::search_rules::enabled_paths(&rules), &|| false).unwrap();
+        assert_eq!(index.files, vec!["keep/a.rs".to_string()], "不带 `/` 的规则按名排除任意深度");
+
+        let rules = crate::search_rules::add_rule(&[], "a\\skip").unwrap();
+        let index = index_workspace_files(&root, false, true, &crate::search_rules::enabled_paths(&rules), &|| false).unwrap();
+        assert_eq!(
+            index.files,
+            vec!["keep/a.rs".to_string(), "skip/deep/b.rs".to_string()],
+            "含 `/` 的规则只排除那一个路径（输入的 `\\` 归一成 `/`）"
+        );
+
+        let index = index_workspace_files(&root, false, true, &[], &|| false).unwrap();
+        assert_eq!(index.files.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -393,16 +445,17 @@ mod tests {
             std::fs::write(root.join(f), "x").unwrap();
         }
         let root = root.to_str().unwrap();
-        let full = collect_files(root, false, true, 10, &|| false).unwrap();
+        let no_rules: &[&str] = &[];
+        let full = collect_files(root, false, true, no_rules, 10, &|| false).unwrap();
         assert!(!full.incomplete);
         assert_eq!(full.files.len(), 6);
 
-        let capped = collect_files(root, false, true, 3, &|| false).unwrap();
+        let capped = collect_files(root, false, true, no_rules, 3, &|| false).unwrap();
         assert_eq!(capped.files, vec!["item0.txt", "item1.txt", "item2.txt"], "留下排序后的前若干个");
         assert!(capped.incomplete, "上限之外还有文件");
 
         // 取消信号一来就停，不带回部分结果
-        let cancelled = collect_files(root, false, true, 10, &|| true).unwrap_err();
+        let cancelled = collect_files(root, false, true, no_rules, 10, &|| true).unwrap_err();
         assert_eq!(cancelled.1, SEARCH_CANCELLED);
 
         let _ = std::fs::remove_dir_all(root);
@@ -448,21 +501,28 @@ mod tests {
             std::fs::write(root.join(f), "x").unwrap();
         }
 
-        let hidden_off = index_workspace_files(root.to_str().unwrap(), false, true, &|| false).unwrap();
+        let defaults = crate::search_rules::default_rules();
+        let rules = crate::search_rules::enabled_paths(&defaults);
+        let no_rules: &[&str] = &[];
+        let hidden_off = index_workspace_files(root.to_str().unwrap(), false, true, &rules, &|| false).unwrap();
         assert!(!hidden_off.incomplete);
         assert_eq!(hidden_off.files, vec!["README.md", "src/lib.rs"], "默认：隐藏项、排除规则、忽略文件都不参与");
 
-        let hidden_on = index_workspace_files(root.to_str().unwrap(), true, true, &|| false).unwrap();
+        let hidden_on = index_workspace_files(root.to_str().unwrap(), true, true, &rules, &|| false).unwrap();
         assert_eq!(
             hidden_on.files,
             vec![".gitignore", ".hidden/secret.txt", "README.md", "src/lib.rs"],
             "眼睛打开后隐藏项参与，VCS 目录仍不参与"
         );
 
-        let ignore_off = index_workspace_files(root.to_str().unwrap(), false, false, &|| false).unwrap();
+        let ignore_off = index_workspace_files(root.to_str().unwrap(), false, false, &rules, &|| false).unwrap();
         assert!(ignore_off.files.contains(&"ignored/x.md".to_string()));
         assert!(ignore_off.files.contains(&"target/debug/x".to_string()));
         assert!(!ignore_off.files.iter().any(|f| f.starts_with("node_modules")), "排除规则与忽略文件无关");
+
+        let rules_off = index_workspace_files(root.to_str().unwrap(), false, true, no_rules, &|| false).unwrap();
+        assert!(rules_off.files.contains(&"node_modules/pkg/index.js".to_string()), "规则表清空后 node_modules 参与");
+        assert_eq!(rules_off.files, vec!["node_modules/pkg/index.js", "README.md", "src/lib.rs"]);
 
         let _ = std::fs::remove_dir_all(&root);
     }

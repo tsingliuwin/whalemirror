@@ -2066,14 +2066,25 @@ pub(crate) struct DockState {
     /// 层级模型变过、尚未喂给 `tree`（多数变更点拿不到 cx，统一由 render
     /// 开头收敛，见 `dock_sync_tree`）。
     pub tree_dirty: bool,
-    /// 文件页搜索（#168 第一片，上游 ui-sidebar-files Search）：搜索栏开合
-    /// （不持久化；再按搜索钮只收起栏，查询与结果保留）、隐藏项眼睛（默认
-    /// 关闭：`.` 开头的条目不画也不参与搜索）、查询文本，以及查询非空期间的
-    /// 一次搜索 `DockSearch`。索引是后台线程上一次遍历的快照（`search_index`），
-    /// 重载 / 眼睛切换 / 换根后作废重建——遍历同步跑会卡住界面（实测大工作区
+    /// 文件页搜索（#168，上游 ui-sidebar-files Search）：搜索栏开合（不持久化；
+    /// 再按搜索钮只收起栏，查询与结果保留）、查询文本，以及查询非空期间的一次
+    /// 搜索 `DockSearch`。索引是后台线程上一次遍历的快照（`search_index`），
+    /// 重载 / 偏好变化 / 换根后作废重建——遍历同步跑会卡住界面（实测大工作区
     /// 超过 1s），所以带代际与取消信号：作废即中止在跑的遍历，落地的旧结果丢弃。
     pub search_open: bool,
-    pub show_hidden: bool,
+    /// 当前工作区的搜索偏好（上游 `useSearchPreferences(cwd)`）：排除规则表、
+    /// 隐藏项眼睛、是否尊重忽略文件。按工作区根存在 client store 里
+    /// （上游：浏览器 localStorage 的 `dsh.sidebar-files.workspace-search.v1`，
+    /// 本仓是 `storages/client-store.json`）：眼睛与忽略文件开关即改即存，规则表
+    /// 在设置面板关闭时存。规则只收窄搜索，从不影响文件树。
+    pub search_prefs: dsh_gpui::search_rules::SearchPreferences,
+    /// 搜索设置面板开着时的状态（上游 `draft !== undefined`）
+    pub search_settings: Option<DockSearchSettings>,
+    /// 搜索栏首设置钮的焦点句柄：面板关闭后焦点交还它（上游 `trigger.focus()`）
+    pub search_trigger_focus: FocusHandle,
+    /// 设置钮上一帧的位置。面板「点外面关闭」要放过落在设置钮上的那一下——
+    /// 它归设置钮自己的点击去关闭（上游 `onBlur` 同样放过移向触发器的焦点）
+    pub search_trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub search_focused: bool,
     pub search_input: Option<Entity<InputState>>,
     /// 搜索框的文本（照原样；清除钮据此出没）与去掉首尾空白的查询（空白 =
@@ -2103,6 +2114,21 @@ pub(crate) struct DockSearch {
     pub result: Option<DockSearchAnswer>,
     pub collapsed: HashSet<String>,
     pub filters: dsh_gpui::files_search::SearchFilters,
+}
+
+/// 搜索设置面板开着时的状态（上游 `SearchSettings` 的草稿与局部状态）。规则
+/// 表先改在草稿上，面板关闭时才与当前偏好比较、不同才存；「尊重忽略文件」
+/// 不进草稿，一拨即存。`clear_input` 是加完一条规则后待清空的旗标（官方
+/// `set_value` 需要 window，渲染期应用）。列表的滚动句柄每次打开换新的——
+/// 面板每次都从顶部开始（上游关闭即卸载）。
+pub(crate) struct DockSearchSettings {
+    pub draft: Vec<dsh_gpui::search_rules::ExclusionRule>,
+    pub input: Entity<InputState>,
+    pub invalid: Option<dsh_gpui::search_rules::RuleInvalidReason>,
+    pub clear_input: bool,
+    /// 添加框聚焦中（上游 `.addRule:focus-within`：上边线换 business-primary）
+    pub focused: bool,
+    pub scroll: ScrollHandle,
 }
 
 /// 文件树行 id → （种类, 路径）。种类是 id 的首个字符：`d` 目录 / `f` 文件 /
@@ -2431,6 +2457,9 @@ pub(crate) struct AppView {
     workspaces: Vec<WorkspaceInfo>,
     /// 当前工作区（hero「选择工作区」；新建会话归属）
     current_workspace: Option<String>,
+    /// 浏览器端 client store 的文件等价物（上游把若干界面状态整份 JSON 存进
+    /// localStorage）：文件页的搜索偏好按工作区根存在这里，一改即存
+    client_store: dsh_gpui::client_store::ClientStore,
     /// 已归档会话（web 全局 archivedSessionIds；从所有分组视图隐藏）
     archived: std::collections::HashSet<String>,
     /// 当前会话的 project cwd（写入 web 布局用）
@@ -2925,6 +2954,7 @@ impl AppView {
             deepseek_key,
             workspaces,
             current_workspace: None,
+            client_store: dsh_gpui::client_store::ClientStore::open(&dsh_home()),
             archived: load_archived_ids().into_iter().collect(),
             current_cwd: String::new(),
             agent_busy: false,
@@ -3052,7 +3082,10 @@ impl AppView {
                 result_tree: cx.new(|cx| gpui_base::TreeState::new(cx)),
                 tree_dirty: false,
                 search_open: false,
-                show_hidden: false,
+                search_prefs: dsh_gpui::search_rules::default_search_preferences(),
+                search_settings: None,
+                search_trigger_focus: cx.focus_handle(),
+                search_trigger_bounds: Rc::new(Cell::new(None)),
                 search_focused: false,
                 search_input: None,
                 search_text: String::new(),
@@ -3758,13 +3791,53 @@ impl AppView {
             self.dock.levels.clear();
             self.dock.expanded.clear();
             // 树要整体重喂（根清空时也得把条目清掉，不能等 dock 打开）；
-            // 换了工作区，搜索按新根重来
+            // 换了工作区，搜索偏好换成新根存的那份（眼睛 / 规则 / 忽略文件），
+            // 搜索按新根重来
             self.dock.tree_dirty = true;
+            // 开着的设置面板属于上一个根：直接收掉，草稿不存到新根名下
+            self.dock.search_settings = None;
+            self.dock_load_search_prefs();
             self.dock_search_invalidate(cx);
         }
         if self.dock.open {
             self.dock_open_root();
         }
+    }
+
+    /// 按当前根取出这个工作区的搜索偏好（上游 `useSearchPreferences(cwd) ?? 默认`）：
+    /// 没存过的根、或没有工作区时取默认值。
+    fn dock_load_search_prefs(&mut self) {
+        use dsh_gpui::search_rules::{SearchPreferenceBook, default_search_preferences};
+        self.dock.search_prefs = match self.dock.root.as_deref() {
+            Some(root) => SearchPreferenceBook::from_document(self.client_store.document()).get(root),
+            None => default_search_preferences(),
+        };
+    }
+
+    /// 改一项搜索偏好（上游 `setSearchPreferences(cwd, patch)`）：内存里立即生效，
+    /// 有工作区时按根写进 client store——只存与默认不同的字段；随后目录树重画
+    /// （眼睛管隐藏项画不画）、搜索重跑（在跑的遍历中止，上游：偏好一变搜索重来）。
+    fn dock_set_search_pref(&mut self, patch: dsh_gpui::search_rules::SearchPreferencePatch, cx: &mut Context<Self>) {
+        use dsh_gpui::search_rules::SearchPreferencePatch;
+        match &patch {
+            SearchPreferencePatch::Rules(rules) => self.dock.search_prefs.rules = rules.clone(),
+            SearchPreferencePatch::ShowHidden(show_hidden) => self.dock.search_prefs.show_hidden = *show_hidden,
+            SearchPreferencePatch::RespectGitignore(respect_gitignore) => {
+                self.dock.search_prefs.respect_gitignore = *respect_gitignore;
+            }
+        }
+        if let Some(root) = self.dock.root.clone() {
+            use dsh_gpui::search_rules::SearchPreferenceBook;
+            let mut book = SearchPreferenceBook::from_document(self.client_store.document());
+            book.update(&root, patch);
+            book.write_into_document(self.client_store.document_mut());
+            if let Err(err) = self.client_store.save() {
+                eprintln!("client-store.json not saved: {err:?}");
+            }
+        }
+        self.dock.tree_dirty = true;
+        self.dock_search_invalidate(cx);
+        cx.notify();
     }
 
     fn dock_activate(&mut self, i: usize) {
@@ -4077,6 +4150,9 @@ impl AppView {
                 input.update(cx, |state, cx| state.focus(window, cx));
             }
         } else {
+            // 设置面板是搜索栏的一部分（上游：`searchBarOpen && draft !== undefined`
+            // 才画）：收栏时一并收掉，草稿照常落存，焦点不回设置钮
+            self.dock_close_search_settings(false, window, cx);
             self.refocus_input = true;
         }
         cx.notify();
@@ -4164,13 +4240,15 @@ impl AppView {
         }
     }
 
-    /// 这次搜索用的过滤器（空结果的信息钮据此说明）。排除规则表恒启用、
-    /// 遵循忽略文件恒开——搜索设置面板另案（backlog #168）。
+    /// 这次搜索用的过滤器（空结果的信息钮据此说明，上游 `face.ts`）：
+    /// `hiddenLeftOut: !showHidden, excluded: enabledPaths.length > 0,
+    /// ignored: respectGitignore`——都取自当前工作区的搜索偏好。
     fn dock_search_filters(&self) -> dsh_gpui::files_search::SearchFilters {
+        let prefs = &self.dock.search_prefs;
         dsh_gpui::files_search::SearchFilters {
-            hidden_left_out: !self.dock.show_hidden,
-            excluded: true,
-            ignored: true,
+            hidden_left_out: !prefs.show_hidden,
+            excluded: prefs.rules.iter().any(|rule| rule.enabled),
+            ignored: prefs.respect_gitignore,
         }
     }
 
@@ -4193,13 +4271,107 @@ impl AppView {
         });
     }
 
-    /// 眼睛：隐藏项（`.` 开头）显示与否。目录树与搜索同时受影响；索引按新
-    /// 开关重建后重搜。
+    /// 眼睛：隐藏项（`.` 开头）显示与否。目录树与搜索同时受影响；改动即存进
+    /// 这个工作区的偏好，索引按新开关重建后重搜。
     fn dock_toggle_hidden(&mut self, cx: &mut Context<Self>) {
-        self.dock.show_hidden = !self.dock.show_hidden;
-        self.dock.tree_dirty = true;
-        self.dock_search_invalidate(cx);
+        use dsh_gpui::search_rules::SearchPreferencePatch;
+        let show_hidden = !self.dock.search_prefs.show_hidden;
+        self.dock_set_search_pref(SearchPreferencePatch::ShowHidden(show_hidden), cx);
+    }
+
+    /// 搜索栏首的设置钮（上游 `data-files-search-settings-toggle`）：面板关着
+    /// 就按当前偏好的规则表起一份草稿、焦点进添加框（上游 `autoFocus`）；
+    /// 开着就关——草稿与已存的规则不同才存，焦点交还设置钮。
+    fn dock_toggle_search_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.search_settings.is_some() {
+            self.dock_close_search_settings(true, window, cx);
+        } else {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("添加文件或目录"));
+            cx.subscribe(&input, |v, _, event, cx| v.dock_search_settings_input_event(event, cx))
+                .detach();
+            input.update(cx, |state, cx| state.focus(window, cx));
+            self.dock.search_settings = Some(DockSearchSettings {
+                draft: self.dock.search_prefs.rules.clone(),
+                input,
+                invalid: None,
+                clear_input: false,
+                focused: true,
+                scroll: ScrollHandle::new(),
+            });
+            cx.notify();
+        }
+    }
+
+    /// 关闭设置面板（上游 `closeSettings`）：草稿与当前偏好的规则表不同才存
+    /// （存了就重搜）。`refocus` 为真时焦点交还设置钮（Esc / 关闭钮 / 设置钮
+    /// 自己）；点面板外面关闭时不抢焦点。
+    fn dock_close_search_settings(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.dock.search_settings.take() else {
+            return;
+        };
+        if !dsh_gpui::search_rules::same_rules(&settings.draft, &self.dock.search_prefs.rules) {
+            use dsh_gpui::search_rules::SearchPreferencePatch;
+            self.dock_set_search_pref(SearchPreferencePatch::Rules(settings.draft), cx);
+        }
+        if refocus {
+            let handle = self.dock.search_trigger_focus.clone();
+            window.focus(&handle, cx);
+        }
         cx.notify();
+    }
+
+    /// 替换面板里的规则草稿（上游 `setDraft`）：不存，关面板时才存。焦点留在
+    /// 添加框上（上游 `keepFocus`——被删的那一行若是焦点所在，键盘先回到这里）。
+    fn dock_search_settings_set_draft(
+        &mut self,
+        draft: Vec<dsh_gpui::search_rules::ExclusionRule>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.dock.search_settings.as_mut() else {
+            return;
+        };
+        settings.draft = draft;
+        let input = settings.input.clone();
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// 添加框的事件：Enter 加一条规则（路径被拒就在框下出说明行，输入保留；
+    /// 加上了就清空输入），一输入就撤掉说明行。
+    fn dock_search_settings_input_event(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        use dsh_gpui::search_rules::add_rule;
+        let Some(settings) = self.dock.search_settings.as_mut() else {
+            return;
+        };
+        match event {
+            InputEvent::Change => {
+                if settings.invalid.take().is_some() {
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter { .. } => {
+                let text = settings.input.read_with(cx, |state, _| state.value().to_string());
+                match add_rule(&settings.draft, &text) {
+                    Ok(rules) => {
+                        settings.draft = rules;
+                        settings.invalid = None;
+                        settings.clear_input = true;
+                    }
+                    Err(reason) => settings.invalid = Some(reason),
+                }
+                cx.notify();
+            }
+            // 添加行的上边线跟着焦点走（web `.addRule:focus-within`）
+            InputEvent::Focus => {
+                settings.focused = true;
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                settings.focused = false;
+                cx.notify();
+            }
+        }
     }
 
     /// 清除钮：清空查询、焦点留在搜索框，树体回到目录树。官方 `set_value`
@@ -4257,15 +4429,26 @@ impl AppView {
         }
         let Some(root) = self.dock.root.clone() else { return };
         let generation = self.dock.search_gen;
-        let show_hidden = self.dock.show_hidden;
+        let show_hidden = self.dock.search_prefs.show_hidden;
+        let respect_gitignore = self.dock.search_prefs.respect_gitignore;
+        // 规则表自有一份搬进线程（启用的那些，上游 `enabledPaths(rules)`）
+        let rules: Vec<String> = dsh_gpui::search_rules::enabled_paths(&self.dock.search_prefs.rules)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.dock.search_cancel = Some(cancel.clone());
         cx.spawn(async move |this, cx| {
             let (tx, rx) = futures::channel::oneshot::channel();
             std::thread::spawn(move || {
-                let out = dsh_gpui::files_search::index_workspace_files(&root, show_hidden, true, &|| {
-                    cancel.load(std::sync::atomic::Ordering::Relaxed)
-                });
+                let rule_refs: Vec<&str> = rules.iter().map(String::as_str).collect();
+                let out = dsh_gpui::files_search::index_workspace_files(
+                    &root,
+                    show_hidden,
+                    respect_gitignore,
+                    &rule_refs,
+                    &|| cancel.load(std::sync::atomic::Ordering::Relaxed),
+                );
                 let _ = tx.send(out);
             });
             let outcome = rx.await.ok();
@@ -4351,7 +4534,7 @@ impl AppView {
         };
         // 上游 FileTree `.note`：padding 3px 10px、12px 字。眼睛关闭时
         // `.` 开头的条目不画；整层只剩隐藏项时用「隐藏项未显示」代替空目录行
-        let hidden_shown = self.dock.show_hidden;
+        let hidden_shown = self.dock.search_prefs.show_hidden;
         let entries: Vec<dsh_gpui::DirEntry> = order_entries(&level.entries)
             .into_iter()
             .filter(|e| hidden_shown || !dsh_gpui::files_search::is_hidden_entry(&e.name))
@@ -4639,17 +4822,27 @@ impl AppView {
                 .w_full(),
             );
         let panel = div().flex_grow_1().min_h_0().v_flex().child(header);
+        // 搜索栏以下（栏 → 结果状态行 → 树体）是一个定位容器：设置面板浮在它
+        // 里面、贴着搜索栏的左右与底（上游 `.navigator` position: relative，面板
+        // `top: var(--files-search-bar-height)`、right / bottom / left 8）
+        let below = div().relative().flex_1().min_h_0().v_flex();
         // 搜索栏（上游：默认收起；栏开着时在头部与树体之间）
-        let panel = match self.dock.search_input.as_ref().filter(|_| self.dock.search_open) {
-            Some(input) => panel.child(self.dock_search_bar(input, this, cx)),
-            None => panel,
+        let below = match self.dock.search_input.as_ref().filter(|_| self.dock.search_open) {
+            Some(input) => below.child(self.dock_search_bar(input, this, cx)),
+            None => below,
         };
         // 结果状态行常驻在栏下：有搜索时报告结果数 / 转圈，没有搜索时不占高
-        match self.dock_search_status() {
-            Some(status) => panel.child(status),
-            None => panel,
-        }
-        .child(body)
+        let below = match self.dock_search_status() {
+            Some(status) => below.child(status),
+            None => below,
+        };
+        let below = below.child(body);
+        // 搜索设置面板（上游：`searchBarOpen && draft !== undefined` 才画）
+        let below = match self.dock.search_settings.as_ref().filter(|_| self.dock.search_open) {
+            Some(settings) => below.child(self.dock_search_settings_panel(settings, this, cx)),
+            None => below,
+        };
+        panel.child(below)
     }
 
     /// 搜索栏下方的结果状态行（上游 `.searchStatus`，polite live region）：
@@ -4695,27 +4888,49 @@ impl AppView {
 
     /// 文件页搜索栏（上游 FilesBody `.searchBar` / `.searchField`）：一个
     /// layer-1 底、0.5px l4 描边的输入盒（聚焦时描边换 business-primary），
-    /// 内含搜索框、隐藏项眼睛、有文本时的清除钮（与眼睛同一规格的栏内工具
-    /// 钮）。栏首的搜索设置钮与设置面板（排除规则 / 遵循忽略文件）另案，见
-    /// backlog #168——没有面板之前不放点了没反应的钮。
+    /// 内含栏首的搜索设置钮、搜索框、隐藏项眼睛、有文本时的清除钮（栏内工具钮
+    /// 同一规格）。隐藏项眼睛现在改的是这个工作区的搜索偏好（即改即存），设置
+    /// 钮开合设置面板（[`Self::dock_search_settings_panel`]）。
     fn dock_search_bar(&self, input: &Entity<InputState>, this: &Entity<AppView>, cx: &App) -> Div {
         use dsh_gpui::ui_metrics as fm;
         let tk = theme::t();
         let field_border: gpui::Hsla =
             if self.dock.search_focused { tk.accent.into() } else { tk.border_l4 };
+        let settings_open = self.dock.search_settings.is_some();
+        // 栏首的搜索设置钮（上游 `.tool.searchTool`，`aria-haspopup="dialog"` +
+        // `aria-expanded`）：面板开着时是开关钮的「按下」外观。它带调用方的焦点
+        // 句柄——面板关闭后焦点交还它。官方 Button 按下时不夺焦点（上游对它
+        // `onMouseDown` preventDefault），面板不会被这一下挤先关掉；位置每帧
+        // 记下，面板的「点外面关闭」放过它。
+        let t_settings = this.clone();
+        let settings_btn = bar_expand_btn(
+            "dock-search-settings",
+            "icons/search.svg",
+            fm::FILES_SEARCH_TOOL_GLYPH_PX,
+            fm::FILES_SEARCH_TOOL_SIZE_PX,
+            "搜索设置",
+            settings_open,
+            cx,
+            move |_, window, cx| {
+                t_settings.update(cx, |v, cx| v.dock_toggle_search_settings(window, cx));
+            },
+        )
+        .track_focus(&self.dock.search_trigger_focus);
         let t_eye = this.clone();
+        let show_hidden = self.dock.search_prefs.show_hidden;
         let eye = bar_tool_btn(
             "dock-search-hidden",
-            if self.dock.show_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+            if show_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
             fm::FILES_SEARCH_TOOL_GLYPH_PX,
             fm::FILES_SEARCH_TOOL_SIZE_PX,
             "显示隐藏项",
-            self.dock.show_hidden,
+            show_hidden,
             cx,
             move |_, _, cx| {
                 t_eye.update(cx, |v, cx| v.dock_toggle_hidden(cx));
             },
         );
+        let trigger_bounds = self.dock.search_trigger_bounds.clone();
         div()
             .flex_none()
             .h(px(fm::FILES_SEARCH_BAR_H_PX))
@@ -4734,11 +4949,20 @@ impl AppView {
                     .border(px(fm::FILES_SEARCH_FIELD_BORDER_PX))
                     .border_color(field_border)
                     .child(
+                        div().flex_none().on_children_prepainted(move |children, _, _| {
+                            trigger_bounds.set(children.first().copied());
+                        })
+                        .child(settings_btn),
+                    )
+                    .child(
+                        // 上游 `.searchInput`：`font: inherit`——继承 `.navigator` 的
+                        // 13px（官方 Input 默认 14px，显式钉回）
                         Input::new(input)
                             .appearance(false)
                             .flex_1()
                             .min_w_0()
-                            .px(px(fm::FILES_SEARCH_INPUT_PAD_X_PX)),
+                            .px(px(fm::FILES_SEARCH_INPUT_PAD_X_PX))
+                            .text_size(px(fm::FILES_SEARCH_FONT_PX)),
                     )
                     .child(eye)
                     // 有文本时的清除钮（与眼睛同一规格；上游 `query !== ''`）
@@ -4758,6 +4982,286 @@ impl AppView {
                         ))
                     }),
             )
+    }
+
+    /// 搜索设置面板（上游 `SearchSettings`：`<section class=settings role=dialog>`）。
+    /// 浮在搜索栏下方的树体之上：贴着搜索栏的左右与底、内缩 8。官方 `Popover`
+    /// 只能锚在触发器上，摆不出这个矩形，定位壳子自画；里面的输入框、勾选框、
+    /// 按钮都是官方组件。自上而下：标题 + 「还原默认列表」（规则表与默认不同
+    /// 时才有）+ 「关闭」、说明、「尊重忽略文件」行（不进草稿，一拨即存）、
+    /// 添加行（加号 + 无框输入框，Enter 添加）、路径被拒时的说明行、规则列表
+    /// （只有列表滚动，头部与添加行不动）。
+    ///
+    /// 关闭：面板里的 Escape（官方输入框没吃掉的那一下才到这里）→ 关闭并把焦点
+    /// 交还设置钮；点面板外面 → 关闭、不抢焦点——落在设置钮上的按下放过，它归
+    /// 设置钮自己的点击去关（上游 `onBlur` 同样放过移向触发器的焦点）。
+    fn dock_search_settings_panel(
+        &self,
+        settings: &DockSearchSettings,
+        this: &Entity<AppView>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        use dsh_gpui::search_rules::{RuleInvalidReason, is_default_rules, rule_invalid_line};
+        use dsh_gpui::ui_metrics as fm;
+        let tk = theme::t();
+        // 行内控件的 id 按规则路径命名（草稿变了重画时同一行还是同一个 id）
+        let named = |parent: &'static str, name: SharedString| {
+            ElementId::NamedChild(Arc::new(parent.into()), name)
+        };
+        // 一行的底子（上游 `.rule`）：gap 6、min-height 32、pl 2、上边线 0.5px l3
+        let rule_row = |border_top: bool| {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(fm::FILES_SEARCH_RULE_GAP_PX))
+                .min_h(px(fm::FILES_SEARCH_RULE_MIN_H_PX))
+                .pl(px(fm::FILES_SEARCH_RULE_PAD_LEFT_PX))
+                .when(border_top, |row| {
+                    row.border_t(px(fm::FILES_SEARCH_RULE_BORDER_TOP_PX))
+                        .border_color(tk.border_l3)
+                })
+        };
+        let font = px(fm::FILES_SEARCH_FONT_PX);
+
+        // 头部：标题（flex 1、字重 500）+ 还原（`!isDefaultRules(rules)`）+ 关闭
+        let t_close = this.clone();
+        let mut header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(fm::FILES_SEARCH_SETTINGS_HEADER_GAP_PX))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight(fm::FILES_SEARCH_SETTINGS_TITLE_WEIGHT))
+                    .child("排除的文件和目录"),
+            );
+        if !is_default_rules(&settings.draft) {
+            let t_restore = this.clone();
+            header = header.child(settings_tool_btn(
+                "dock-search-settings-restore",
+                "icons/refresh.svg",
+                "还原默认列表",
+                cx,
+                move |_, window, cx| {
+                    t_restore.update(cx, |v, cx| {
+                        v.dock_search_settings_set_draft(dsh_gpui::search_rules::default_rules(), window, cx);
+                    });
+                },
+            ));
+        }
+        header = header.child(settings_tool_btn(
+            "dock-search-settings-close",
+            "icons/close.svg",
+            "关闭",
+            cx,
+            move |_, window, cx| {
+                t_close.update(cx, |v, cx| v.dock_close_search_settings(true, window, cx));
+            },
+        ));
+
+        // 「尊重忽略文件」行（上游 `.rule.settingsOption`：不画上边线）
+        let t_gitignore = this.clone();
+        let gitignore_row = rule_row(false).child(
+            Checkbox::new("dock-search-respect-gitignore")
+                .with_size(Size::Small)
+                .text_size(font)
+                .label("尊重忽略文件（.gitignore 等）")
+                .checked(self.dock.search_prefs.respect_gitignore)
+                .on_click(move |respect, _, cx| {
+                    t_gitignore.update(cx, |v, cx| {
+                        v.dock_set_search_pref(
+                            dsh_gpui::search_rules::SearchPreferencePatch::RespectGitignore(*respect),
+                            cx,
+                        );
+                    });
+                }),
+        );
+
+        // 添加行（上游 `.addRule`：pr 6，聚焦时上边线换 business-primary）
+        let add_row = rule_row(true)
+            .pr(px(fm::FILES_SEARCH_ADD_PAD_RIGHT_PX))
+            .border_color(if settings.focused { tk.accent.into() } else { tk.border_l3 })
+            .child(
+                Icon::default()
+                    .path("icons/plus.svg")
+                    .flex_none()
+                    .size(px(fm::FILES_SEARCH_ADD_ICON_PX))
+                    .text_color(tk.text_3),
+            )
+            // 上游 `.ruleInput`：无框、padding 0、`font: inherit`
+            .child(
+                Input::new(&settings.input)
+                    .appearance(false)
+                    .flex_1()
+                    .min_w_0()
+                    .px_0()
+                    .text_size(font),
+            );
+        let error_line = settings.invalid.map(|reason: RuleInvalidReason| {
+            div()
+                .flex_none()
+                .mb(px(fm::FILES_SEARCH_ERROR_MARGIN_BOTTOM_PX))
+                .text_size(px(fm::FILES_SEARCH_ERROR_FONT_PX))
+                .text_color(tk.error)
+                .child(rule_invalid_line(reason))
+        });
+
+        // 规则列表：每行一个官方 Checkbox（指示框 14 + gap 8，名字的落点与上游
+        // `.ruleCheck` margin 0 1px + `.ruleLabel` gap 6 相同）+ 删除钮。关掉的
+        // 规则留在表里，名字用三级字（上游 `.ruleOff .ruleName`）。动作按规则
+        // 路径派发而不是行号（上游同理）：连点两下之间草稿变了也不会错行。
+        let rows = settings
+            .draft
+            .iter()
+            .map(|rule| {
+                let toggle_path: SharedString = rule.path.clone().into();
+                let remove_path: SharedString = rule.path.clone().into();
+                let t_toggle = this.clone();
+                let t_remove = this.clone();
+                let toggle_label: SharedString = format!("排除 {}", rule.path).into();
+                let remove_tip: SharedString = format!("删除 {}", rule.path).into();
+                let name_color = if rule.enabled { tk.text } else { tk.text_3 };
+                let toggle_id = named("dock-search-rule", toggle_path.clone());
+                let remove_id = named("dock-search-rule-remove", remove_path.clone());
+                rule_row(true)
+                    .child(
+                        div().flex_1().min_w_0().flex().items_center().child(
+                            Checkbox::new(toggle_id)
+                                .with_size(Size::Small)
+                                .text_size(font)
+                                .checked(rule.enabled)
+                                .accessibility_label(toggle_label)
+                                .py(px(fm::FILES_SEARCH_RULE_NAME_PAD_Y_PX))
+                                .on_click(move |enabled, _, cx| {
+                                    let path = toggle_path.to_string();
+                                    t_toggle.update(cx, |v, cx| {
+                                        v.dock_search_settings_toggle_rule(&path, *enabled, cx)
+                                    });
+                                })
+                                // 名字在空格处折行（上游 `overflow-wrap: anywhere`；
+                                // gpui 的折行只在空格处断，没有空格的超长路径裁掉
+                                // 而不是逐字折——完整路径在勾选框的无障碍名与删除钮
+                                // 的提示里）
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_color(name_color)
+                                        .child(rule.path.clone()),
+                                ),
+                        ),
+                    )
+                    .child(settings_tool_btn(
+                        remove_id,
+                        "icons/trash.svg",
+                        remove_tip,
+                        cx,
+                        move |_, window, cx| {
+                            let path = remove_path.to_string();
+                            t_remove.update(cx, |v, cx| {
+                                v.dock_search_settings_remove_rule(&path, window, cx)
+                            });
+                        },
+                    ))
+            })
+            .collect::<Vec<_>>();
+        // 只有列表滚动（上游 `.rules`：flex 1、min-height 0、overflow-y auto）
+        let list = div()
+            .id("dock-search-rules")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&settings.scroll)
+            .flex()
+            .flex_col()
+            .children(rows);
+
+        let t_panel = this.clone();
+        let t_out = this.clone();
+        let trigger_bounds = self.dock.search_trigger_bounds.clone();
+        div()
+            .id("dock-search-settings-panel")
+            .absolute()
+            .top(px(fm::FILES_SEARCH_BAR_H_PX))
+            .left(px(fm::FILES_SEARCH_SETTINGS_INSET_PX))
+            .right(px(fm::FILES_SEARCH_SETTINGS_INSET_PX))
+            .bottom(px(fm::FILES_SEARCH_SETTINGS_INSET_PX))
+            // 挡住底下的树体：面板浮在上面（上游 z-index 3），点不穿
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .pt(px(fm::FILES_SEARCH_SETTINGS_PAD_TOP_PX))
+            .pr(px(fm::FILES_SEARCH_SETTINGS_PAD_RIGHT_PX))
+            .pb(px(fm::FILES_SEARCH_SETTINGS_PAD_BOTTOM_PX))
+            .pl(px(fm::FILES_SEARCH_SETTINGS_PAD_LEFT_PX))
+            .bg(tk.bg_base)
+            .rounded(px(fm::FILES_SEARCH_SETTINGS_RADIUS_PX))
+            .shadow(theme::elevation_prominent())
+            .text_size(font)
+            .line_height(px(fm::FILES_SEARCH_LINE_HEIGHT_PX))
+            .text_color(tk.text)
+            // 面板里的 Escape 关闭面板（上游 section 的 onKeyDown；输入法合成中
+            // 的那一下官方输入框已经吃掉了），焦点交还设置钮
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                cx.stop_propagation();
+                t_panel.update(cx, |v, cx| v.dock_close_search_settings(true, window, cx));
+            })
+            // 点面板外面关闭，不抢焦点。落在设置钮上的那一下放过——官方
+            // Button 的点击在松开时才到，这里要是先关了，那一下点击会把面板
+            // 重新打开（上游：`onBlur` 放过移向触发器的焦点）
+            .on_mouse_down_out(move |_, window, cx| {
+                if trigger_bounds
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
+                {
+                    return;
+                }
+                t_out.update(cx, |v, cx| v.dock_close_search_settings(false, window, cx));
+            })
+            .child(header)
+            .child(
+                div()
+                    .flex_none()
+                    .mb(px(fm::FILES_SEARCH_SETTINGS_DESC_MARGIN_BOTTOM_PX))
+                    .pr(px(fm::FILES_SEARCH_SETTINGS_DESC_PAD_RIGHT_PX))
+                    .text_size(px(fm::FILES_SEARCH_SETTINGS_DESC_FONT_PX))
+                    .text_color(tk.text_3)
+                    .child("只影响搜索结果，不影响文件树。"),
+            )
+            .child(gitignore_row)
+            .child(add_row)
+            .children(error_line)
+            .child(list)
+    }
+
+    /// 规则行的勾选框（上游 `setRuleEnabled`）：只改草稿，关面板时才存。
+    fn dock_search_settings_toggle_rule(&mut self, path: &str, enabled: bool, cx: &mut Context<Self>) {
+        use dsh_gpui::search_rules::set_rule_enabled;
+        let Some(draft) = self.dock.search_settings.as_ref().map(|settings| settings.draft.clone()) else {
+            return;
+        };
+        let draft = set_rule_enabled(&draft, path, enabled);
+        if let Some(settings) = self.dock.search_settings.as_mut() {
+            settings.draft = draft;
+        }
+        cx.notify();
+    }
+
+    /// 规则行的删除钮（上游 `removeRule` + `keepFocus`）：改草稿，焦点回添加框。
+    fn dock_search_settings_remove_rule(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use dsh_gpui::search_rules::remove_rule;
+        let Some(draft) = self.dock.search_settings.as_ref().map(|settings| settings.draft.clone()) else {
+            return;
+        };
+        self.dock_search_settings_set_draft(remove_rule(&draft, path), window, cx);
     }
 
     /// 收敛视图：agent 切到被查看的会话（轮终 / 发送前的安全网）。
@@ -8095,6 +8599,13 @@ impl Render for AppView {
             // 提问卡自定义答案输入的翻页恢复/关卡清空（同上渲染期应用）
             self.question_custom
                 .update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        if let Some(settings) = self.dock.search_settings.as_mut() {
+            if std::mem::take(&mut settings.clear_input) {
+                // 搜索设置面板加完一条规则后清空添加框（同上渲染期应用）
+                let input = settings.input.clone();
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
         }
         // 自动化任务页：进入时拉一次目录快照（动作后即时刷新；此后常驻）
         // 提问卡草稿持久化：启动时从磁盘加载

@@ -387,6 +387,37 @@ pub(crate) fn bar_tool_btn(
     cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
+    bar_expand_btn_inner(id, icon_path, glyph, size, tooltip.into(), pressed, cx, on_click)
+        .toggled(pressed)
+}
+
+/// [`bar_tool_btn`] 的「展开」变体（上游搜索设置钮 `aria-haspopup="dialog"` +
+/// `aria-expanded={settings}`，外观与开关钮相同）：状态报成 expanded 而不是
+/// pressed。提示文案收 `SharedString`。
+pub(crate) fn bar_expand_btn(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    glyph: f32,
+    size: f32,
+    tooltip: impl Into<SharedString>,
+    expanded: bool,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let button = bar_expand_btn_inner(id, icon_path, glyph, size, tooltip.into(), expanded, cx, on_click);
+    button.aria_expanded(expanded)
+}
+
+fn bar_expand_btn_inner(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    glyph: f32,
+    size: f32,
+    tooltip: SharedString,
+    pressed: bool,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
     let tk = theme::t();
     Button::new(id)
         .custom(crate::kit::quiet_hover_fg(cx, tk.text_2, tk.text))
@@ -398,7 +429,6 @@ pub(crate) fn bar_tool_btn(
         .tooltip(tooltip)
         .tooltip_placement(Placement::Bottom)
         .tooltip_show_delay(std::time::Duration::ZERO)
-        .toggled(pressed)
         .when(pressed, |b| b.bg(tk.hover))
         .on_click(on_click)
         .child(
@@ -406,6 +436,36 @@ pub(crate) fn bar_tool_btn(
                 .path(icon_path)
                 .size(px(glyph))
                 .when(pressed, |icon| icon.text_color(tk.text)),
+        )
+}
+
+/// 搜索设置面板里的 `.tool`（头部的还原 / 关闭、规则行的删除）：28×28、15px
+/// 字形、二级字，hover 升一级 + 铺底，提示在下方。上游这几枚的 `Tooltip` 没给
+/// 延迟（默认 0ms——只有文件头部的工具钮显式 500ms）；删除钮的提示带规则
+/// 路径（「删除 {path}」），所以文案收 `SharedString`。
+pub(crate) fn settings_tool_btn(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    tooltip: impl Into<SharedString>,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let tk = theme::t();
+    Button::new(id)
+        .custom(crate::kit::quiet_hover_fg(cx, tk.text_2, tk.text))
+        .size(px(dsh_gpui::ui_metrics::ICON_BUTTON_SIZE_PX))
+        .flex_none()
+        .p_0()
+        .rounded(px(dsh_gpui::ui_metrics::RADIUS_SM_PX))
+        .cursor_pointer()
+        .tooltip(tooltip)
+        .tooltip_placement(Placement::Bottom)
+        .tooltip_show_delay(std::time::Duration::ZERO)
+        .on_click(on_click)
+        .child(
+            Icon::default()
+                .path(icon_path)
+                .size(px(dsh_gpui::ui_metrics::FILES_TOOL_GLYPH_PX)),
         )
 }
 

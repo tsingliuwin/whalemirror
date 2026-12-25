@@ -18,7 +18,8 @@ const LOCAL: &[(&str, &[u8])] = &[
     ("icons/paperclip.svg", include_bytes!("../assets/icons/paperclip.svg")),
     ("icons/document-file.svg", include_bytes!("../assets/icons/document-file.svg")),
     ("icons/clock.svg", include_bytes!("../assets/icons/clock.svg")),
-    // 工作区文件树/预览的重载钮（上游 IconRefreshOutline16 path 实值）
+    // 工作区文件树 / 预览 / 搜索设置「还原默认列表」的重载钮（上游
+    // IconRefreshOutlineRegular artwork，Regular 描边 1）
     ("icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
     // 文件页搜索栏的「显示隐藏项」眼睛、清除钮与「为什么没有匹配项」信息钮
     //（上游 IconEyeOutlineRegular / IconEyeOffOutlineRegular / IconSearchOutlineRegular /
@@ -28,6 +29,10 @@ const LOCAL: &[(&str, &[u8])] = &[
     ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
     ("icons/close.svg", include_bytes!("../assets/icons/close.svg")),
     ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
+    // 搜索设置面板的「添加排除规则」加号与规则行删除钮（上游
+    // IconPlusOutlineRegular / IconTrashOutlineRegular artwork）
+    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
+    ("icons/trash.svg", include_bytes!("../assets/icons/trash.svg")),
     ("icons/wrap.svg", include_bytes!("../assets/icons/wrap.svg")),
     ("icons/nowrap.svg", include_bytes!("../assets/icons/nowrap.svg")),
     ("icons/database.svg", include_bytes!("../assets/icons/database.svg")),

@@ -9,6 +9,8 @@ pub mod compaction_row;
 pub mod context_meter;
 pub mod credential_mask;
 pub mod files_search;
+pub mod client_store;
+pub mod search_rules;
 pub mod path_label;
 pub mod provider_cards;
 pub mod question_card;

@@ -140,6 +140,18 @@ fuzz 落位必做三项核对（fuzz 3 会把上下文行贴到别的分支上�
   `Styled`，设 `max_w` 即可让 GPUI 按字符折行，所以补丁只是给按钮加一个透传位
   （字段 + 构造方法 + 渲染处 `.when_some(.., max_w)`），不动 tooltip 的定位、
   延迟与动画。经 `main.rs::dock_tree_row` 的信息钮使用。
+- `gpui-base/src/input/base/state.rs`（2026-12-25，#168 搜索设置面板）：结束输入法
+  合成的那一下 Escape 只取消合成。官方 `escape()` 在合成中（`ime_marked_range`
+  为 Some）先 `unmark_text`、然后照常往下走——开了 `clean_on_escape` 的输入框
+  会顺势清空，否则上抛到后面的对话框 / 菜单把它们关掉；浏览器里合成中的按键
+  带 `isComposing`，web 应用（含上游 `SearchSettings`）据此不理会这一下，所以
+  上游不会因为取消一个候选词就关掉面板。补丁在 `unmark_text` 之后直接
+  `return`（这一下被输入框消费），下一次 Escape 照常清空 / 上抛。Windows 平台层
+  对合成中的 Escape 没有 `VK_PROCESSKEY` 之类的拦截，按键会进派发，所以这条在
+  本机是实打实会碰到的。带单测
+  `escape_that_ends_a_composition_keeps_the_text_and_the_dialog`（撤掉补丁即
+  失败：字段被清空）。影响面是全部官方输入框——本仓各对话框 / 菜单里的输入框
+  （含搜索设置的添加框）一并受益。
 
 **B. 本地专用扩展点**（上游无对应接口，长期保留）
 

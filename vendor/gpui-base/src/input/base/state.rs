@@ -2818,8 +2818,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        // [dsh] An Escape that ends an IME composition is spent on that alone, the way
+        // a browser's IME leaves the key to the composition (`isComposing`): it neither
+        // clears the field nor reaches the surface behind it. Without this, a Chinese
+        // or Japanese reader cancelling a candidate also closed the dialog or menu the
+        // field sits in. The next Escape clears or propagates as usual.
         if self.ime_marked_range.is_some() {
             self.unmark_text(window, cx);
+            return;
         }
 
         // Android delivers its back button as escape, and back leaves a field's
@@ -16506,6 +16512,71 @@ mod tests {
             !handle.is_open(),
             "first Escape on an empty input should close the dialog"
         );
+    }
+
+    // [dsh] The Escape that ends a composition only ends the composition.
+    #[cfg(not(target_os = "android"))]
+    #[gpui::test]
+    fn escape_that_ends_a_composition_keeps_the_text_and_the_dialog(cx: &mut TestAppContext) {
+        use crate::{
+            dialog::{Dialog, DialogHandle},
+            input::InputState,
+        };
+
+        struct Harness {
+            focus: FocusHandle,
+            handle: DialogHandle,
+            input: Entity<InputState>,
+        }
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                Dialog::new(cx)
+                    .handle(self.handle.clone())
+                    .focus_handle(self.focus.clone())
+                    .popup(self.input.clone())
+            }
+        }
+
+        cx.update(crate::init);
+
+        let handle = DialogHandle::new(false);
+        let (view, vcx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |window, cx| Harness {
+                focus: cx.focus_handle(),
+                handle,
+                input: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .clean_on_escape()
+                        .default_value("hello")
+                }),
+            }
+        });
+        let input = view.read_with(vcx, |view, _| view.input.clone());
+        vcx.update(|window, cx| {
+            handle.open(window, cx);
+            window.draw(cx).clear(cx);
+            input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.replace_and_mark_text_in_range(Some(5..5), "中", None, window, cx);
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert!(input.read_with(vcx, |state, _| state.is_composing()));
+
+        vcx.simulate_keystrokes("escape");
+        assert!(!input.read_with(vcx, |state, _| state.is_composing()), "the composition ends");
+        assert_eq!(
+            input.read_with(vcx, |state, _| state.value()),
+            "hello中",
+            "the Escape that ended the composition does not clear the field"
+        );
+        assert!(handle.is_open(), "and does not reach the dialog");
+
+        // The next Escape behaves as usual: here it clears a non-empty field.
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(input.read_with(vcx, |state, _| state.value()), "");
     }
 }
 

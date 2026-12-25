@@ -452,6 +452,36 @@ pub const SIDEBAR_ROW_TIME_FONT_PX: f32 = 10.0;
 pub const SIDEBAR_ROW_TIME_LEADING_PX: f32 = 16.0;
 pub const SIDEBAR_ROW_TIME_TRAIL_PULL_PX: f32 = -1.0;
 
+// ---- 侧栏壳控件（上游 ui-sidebar SidebarRoot.module.css；设置行在
+//      ui-settings-general SettingsRoot.module.css）----
+//
+// 「新建会话」`.newSession`：38 高、R12、0.5px l3 描边、底 = button-elevated-fill、
+// hover = button-floating-hover、14/500/22；所在行 `.newSessionRow` 的外边距是
+// `0 calc(paint-inset + 1px) 6px`。自动化任务行 `.panelRow`：min-height 32、
+// `padding: 5px calc(12 − 3)`、R12、gap = label-gap、14/22 一级字、图标 16，底色
+// 经 3px 透明边框内缩（本仓用 3px 外边距等价）；`.panelList` 自身 gap 2、
+// margin-bottom 8。设置行 `.trigger`：42 高、`padding: 0 calc(12 − 3)`、R12、
+// gap = label-gap、14/22 一级字、图标 16，所在行 `.triggerRow` 上下外边距 4。
+// 折叠栏（无自绘标题栏的平台形态）：控件一律 36×36、R12（`.collapsed .iconButton`
+// 与 `.trigger.rail` 同规），图标 18。
+pub const SIDEBAR_NEW_SESSION_HEIGHT_PX: f32 = 38.0;
+pub const SIDEBAR_NEW_SESSION_RADIUS_PX: f32 = RADIUS_MD_PX;
+pub const SIDEBAR_NEW_SESSION_MARGIN_INLINE_PX: f32 = SIDEBAR_PAINT_INSET_PX + 1.0;
+pub const SIDEBAR_NEW_SESSION_MARGIN_BOTTOM_PX: f32 = 6.0;
+pub const SIDEBAR_NEW_SESSION_LEADING_PX: f32 = 22.0;
+pub const SIDEBAR_PANEL_LIST_GAP_PX: f32 = 2.0;
+pub const SIDEBAR_PANEL_LIST_MARGIN_BOTTOM_PX: f32 = 8.0;
+pub const SIDEBAR_PANEL_ROW_HEIGHT_PX: f32 = 32.0;
+pub const SIDEBAR_PANEL_ROW_PAD_Y_PX: f32 = 5.0;
+pub const SIDEBAR_PANEL_ROW_RADIUS_PX: f32 = RADIUS_MD_PX;
+pub const SIDEBAR_PANEL_ROW_LEADING_PX: f32 = 22.0;
+pub const SIDEBAR_SETTINGS_TRIGGER_HEIGHT_PX: f32 = 42.0;
+pub const SIDEBAR_SETTINGS_ROW_MARGIN_PX: f32 = 4.0;
+pub const SIDEBAR_SETTINGS_TRIGGER_RADIUS_PX: f32 = RADIUS_MD_PX;
+pub const SIDEBAR_RAIL_CONTROL_PX: f32 = 36.0;
+pub const SIDEBAR_RAIL_RADIUS_PX: f32 = RADIUS_MD_PX;
+pub const SIDEBAR_RAIL_ICON_PX: f32 = 18.0;
+
 /// 弹出菜单（上游 ui-dockkit `.menu` / `.menuItem`）：条目 padding 4/7、
 /// R12、字号 13-1=12；菜单本体 padding 4、最小宽 96、0.5px 发丝边。
 /// 曾用 34px 高 + padding 10 + R10（R10 不在标尺上）。
@@ -537,6 +567,30 @@ mod tests {
         assert_eq!(SIDEBAR_ROW_ACTION_RADIUS_PX, RADIUS_XS_PX);
         // 行高落在 R12 档的 H32–40 带内（选档自洽）
         assert!((32.0..=40.0).contains(&SIDEBAR_ROW_HEIGHT_PX));
+    }
+
+    #[test]
+    fn sidebar_shell_controls_match_upstream() {
+        // .newSession：38 / R12；行外边距 0 (3+1) 6
+        assert_eq!(SIDEBAR_NEW_SESSION_HEIGHT_PX, 38.0);
+        assert_eq!(SIDEBAR_NEW_SESSION_RADIUS_PX, RADIUS_MD_PX);
+        assert_eq!(SIDEBAR_NEW_SESSION_MARGIN_INLINE_PX, SIDEBAR_PAINT_INSET_PX + 1.0);
+        assert_eq!(SIDEBAR_NEW_SESSION_MARGIN_BOTTOM_PX, 6.0);
+        // .panelRow：min-height 32 / padding 5 × (12−3) / R12；.panelList gap 2、mb 8
+        assert_eq!(SIDEBAR_PANEL_ROW_HEIGHT_PX, 32.0);
+        assert_eq!(SIDEBAR_PANEL_ROW_PAD_Y_PX, 5.0);
+        assert_eq!(SIDEBAR_PANEL_ROW_RADIUS_PX, RADIUS_MD_PX);
+        assert_ne!(SIDEBAR_PANEL_ROW_RADIUS_PX, RADIUS_SM_PX, "R8 是旧实现误用");
+        assert_eq!(SIDEBAR_PANEL_LIST_GAP_PX, 2.0);
+        assert_eq!(SIDEBAR_PANEL_LIST_MARGIN_BOTTOM_PX, 8.0);
+        // .trigger：42 / R12；.triggerRow 上下 4
+        assert_eq!(SIDEBAR_SETTINGS_TRIGGER_HEIGHT_PX, 42.0);
+        assert_eq!(SIDEBAR_SETTINGS_TRIGGER_RADIUS_PX, RADIUS_MD_PX);
+        assert_eq!(SIDEBAR_SETTINGS_ROW_MARGIN_PX, 4.0);
+        // 折叠栏控件 36×36 / R12、图标 18
+        assert_eq!(SIDEBAR_RAIL_CONTROL_PX, 36.0);
+        assert_eq!(SIDEBAR_RAIL_RADIUS_PX, RADIUS_MD_PX);
+        assert_eq!(SIDEBAR_RAIL_ICON_PX, 18.0);
     }
 
     #[test]

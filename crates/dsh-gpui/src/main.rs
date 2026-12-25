@@ -1555,21 +1555,53 @@ fn dock_popover(
 }
 
 /// 可点的 pill（上游 `button.pill` / ContextMeter `.trigger`）：官方 `Button`，
-/// gap 6、pad 1/8、R8、12/20、数值等宽；静息三级字，hover 与展开时铺 hover 底并
-/// 升二级字。子元素由调用处加。
+/// pad 1/8、R8、12/20、数值等宽；静息三级字，hover 与展开时铺 hover 底并升二级字。
+/// 图标与读数经 [`pill_content`] 包成一个子元素再加。
 fn dock_pill(id: &'static str, open: bool, cx: &App) -> Button {
     let tk = theme::t();
     let fg = pill_fg(open);
     Button::new(id)
         .custom(kit::quiet_hover_fg(cx, fg, tk.text_2))
         .h(px(theme::STATS_PILL_LEADING_PX + 2.0))
-        .gap(px(6.0))
         .px(px(8.0))
         .rounded(px(theme::STATS_PILL_RADIUS_PX))
         .text_size(px(theme::STATS_PILL_FONT_PX))
         .line_height(px(theme::STATS_PILL_LEADING_PX))
         .cursor_pointer()
         .when(open, |b| b.bg(tk.hover))
+}
+
+/// pill 的内容（上游 `.pill`：图标 + `.label`，gap 6；`.label` 可截断，含两段读数时
+/// 用「·」分隔，分隔符左右各 6px）。必须包成一层：官方 Button 的图标—文字间距由
+/// 尺寸档决定（Medium = 8），实例样式的 `.gap` 管不到官方的内容容器。
+fn pill_content(
+    icon: impl IntoElement,
+    first: AnyElement,
+    second: Option<AnyElement>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(icon)
+        .child(
+            // `.label`：单行、可截断（min-width 0 + overflow hidden）
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(div().flex_none().child(first))
+                .children(second.map(|second| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .child(div().mx(px(6.0)).flex_none().child("·"))
+                        .child(second)
+                })),
+        )
 }
 
 /// 右栏页签条的图标钮（上游 dockkit `.addTab` / `.iconButton`：28×28、R8、
@@ -1626,12 +1658,10 @@ fn refocus_composer_after_pointer(
     input.update(cx, |state, cx| state.focus(window, cx));
 }
 
-/// 静态读数 pill（上游 `PlainPill`：没有对话框可开，不邀请交互）。
+/// 静态读数 pill（上游 `PlainPill`：没有对话框可开，不邀请交互）。内容同样经
+/// [`pill_content`] 包。
 fn dock_static_pill() -> Div {
     div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
         .px(px(8.0))
         .py(px(1.0))
         .rounded(px(theme::STATS_PILL_RADIUS_PX))
@@ -4949,6 +4979,11 @@ impl AppView {
         if let Some(blank) = self.blank_session_in(&cwd) {
             if self.current_session_id() != blank {
                 self.switch_session(blank, cx);
+            } else {
+                // 已停在这张空白会话上（比如正看着自动化任务页）：新建的
+                // 意图是开始对话，仍回对话视图（switch_session 路径同样会归位）
+                self.chat.update(cx, |c, _| c.tab = CenterTab::Conversation);
+                cx.notify();
             }
             return;
         }
@@ -9393,11 +9428,14 @@ impl AppView {
                 let gauge_icon = Icon::new(IconName::LayoutDashboard)
                     .size(px(14.0))
                     .text_color(gauge_fg);
-                let gauge_counts = stat_reading(counts, gauge_fg);
-                let gauge_tps = stats
-                    .tps
-                    .map(format_tps)
-                    .map(|t| div().ml(px(6.0)).child(stat_reading(t, gauge_fg)));
+                let gauge_content = pill_content(
+                    gauge_icon,
+                    stat_reading(counts, gauge_fg).into_any_element(),
+                    stats
+                        .tps
+                        .map(format_tps)
+                        .map(|t| stat_reading(t, gauge_fg).into_any_element()),
+                );
                 if gauge_timed {
                     let stats_for = stats.clone();
                     strip = strip.child(dock_popover(
@@ -9406,30 +9444,18 @@ impl AppView {
                         gauge_on,
                         &this,
                         DockPanel::Stat,
-                        dock_pill("stat-pill-gauge", gauge_on, cx)
-                            .child(gauge_icon)
-                            .child(gauge_counts)
-                            .children(gauge_tps),
+                        dock_pill("stat-pill-gauge", gauge_on, cx).child(gauge_content),
                         move |_, _, _| stat_dialog_content(DockPopup::Gauge, &stats_for),
                     ));
                 } else {
-                    strip = strip.child(
-                        dock_static_pill()
-                            .child(gauge_icon)
-                            .child(gauge_counts)
-                            .children(gauge_tps),
-                    );
+                    strip = strip
+                        .child(dock_static_pill().child(gauge_content));
                 }
             }
             // 用量 pill：有 token 才出现（上游 UsagePill 的门槛）
             if has_tokens {
                 let usage_on = is_open(DockPopup::Usage);
                 let usage_fg = pill_fg(usage_on);
-                let usage_hit = cache_hit.map(|p| {
-                    div()
-                        .ml(px(6.0))
-                        .child(stat_reading(format!("缓存命中 {p}%"), usage_fg))
-                });
                 let stats_for = stats.clone();
                 strip = strip.child(dock_popover(
                     "stat-pop-usage",
@@ -9437,16 +9463,17 @@ impl AppView {
                     usage_on,
                     &this,
                     DockPanel::Stat,
-                    dock_pill("stat-pill-usage", usage_on, cx)
-                        .child(
-                            gpui::svg()
-                                .path("icons/database.svg")
-                                .size(px(14.0))
-                                .flex_none()
-                                .text_color(usage_fg),
-                        )
-                        .child(stat_reading(format_tokens_compact(total), usage_fg))
-                        .children(usage_hit),
+                    dock_pill("stat-pill-usage", usage_on, cx).child(pill_content(
+                        gpui::svg()
+                            .path("icons/database.svg")
+                            .size(px(14.0))
+                            .flex_none()
+                            .text_color(usage_fg),
+                        stat_reading(format_tokens_compact(total), usage_fg).into_any_element(),
+                        cache_hit.map(|p| {
+                            stat_reading(format!("缓存命中 {p}%"), usage_fg).into_any_element()
+                        }),
+                    )),
                     move |_, _, _| stat_dialog_content(DockPopup::Usage, &stats_for),
                 ));
             }
@@ -9471,8 +9498,11 @@ impl AppView {
                             .tooltip_placement(Placement::Top)
                             .tooltip_show_delay(Duration::from_millis(200))
                     })
-                    .child(ring_meter(occupancy.percent))
-                    .child(stat_reading(reading, meter_fg)),
+                    .child(pill_content(
+                        ring_meter(occupancy.percent),
+                        stat_reading(reading, meter_fg).into_any_element(),
+                        None,
+                    )),
                 move |_, _, _| context_meter_content(&occupancy, &breakdown),
             ));
         }

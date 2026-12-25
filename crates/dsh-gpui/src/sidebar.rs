@@ -14,13 +14,13 @@
 use crate::layout::{self, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED};
 use crate::theme;
 use crate::state_dot;
-use crate::widgets::{icon_btn, rail_icon, session_row, tip};
+use crate::widgets::{icon_btn, rail_icon, rail_svg_icon, session_row};
 use std::sync::Arc;
 use crate::kit;
 use crate::{AppView, SessionMeta, WorkspaceInfo};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::{Icon, IconName, Sizable as _, Side, Size, StyledExt};
@@ -311,10 +311,16 @@ impl Render for SidebarView {
             // web AppFrame 侧栏右边线（alpha.4）：0.5px，色阶 l1→l3
             .border_r(px(0.5))
             .border_color(theme::t().border_l3);
+        use dsh_gpui::ui_metrics as m;
         if collapsed {
             let t_expand = this.clone();
             let t_new = this.clone();
+            let t_auto = this.clone();
             let t_settings = this.clone();
+            // 折叠态 toggle（web rail `.collapsed .toggle`）：36×36、R12，静息是鲸像标
+            // （一级字），悬停换成面板图标提示「展开」。官方 Button 承载 hover / 焦点环 /
+            // a11y / 键盘激活；两枚图叠放，靠 group hover 换透明度。
+            let expand_group: SharedString = "sb-expand-group".into();
             col = col
                 .v_flex()
                 .items_center()
@@ -323,31 +329,49 @@ impl Render for SidebarView {
                 .pb_1p5()
                 .gap_3()
                 .child(
-                    // web rail：折叠态 toggle 呈现鲸鱼标记
-                    div()
-                        .id("sb-expand")
-                        .size(px(36.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(10.0))
+                    Button::new("sb-expand")
+                        .custom(kit::quiet(cx, theme::t().text))
+                        .size(px(m::SIDEBAR_RAIL_CONTROL_PX))
+                        .flex_none()
+                        .p_0()
+                        .rounded(px(m::SIDEBAR_RAIL_RADIUS_PX))
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme::t().hover))
-                        .tooltip(tip("展开侧边栏"))
-                        .on_click(move |_, _, cx| {
-                            t_expand.update(cx, |v, cx| { v.sidebar_collapsed = false; v.refresh_sidebar(cx); });
-                        })
+                        .tooltip("展开侧边栏")
+                        .group(expand_group.clone())
                         .child(
                             // 鲸像标（499 画布可视区 90%×60%，30px 方图可见约 27×18）
                             gpui::img(theme::brand_logo())
-                                .size(px(30.0)),
-                        ),
+                                .size(px(30.0))
+                                .group_hover(expand_group.clone(), |s| s.opacity(0.0)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(0.0)
+                                .group_hover(expand_group, |s| s.opacity(1.0))
+                                .child(
+                                    Icon::new(IconName::PanelLeftOpen)
+                                        .size(px(m::SIDEBAR_RAIL_ICON_PX)),
+                                ),
+                        )
+                        .on_click(move |_, _, cx| {
+                            t_expand.update(cx, |v, cx| { v.sidebar_collapsed = false; v.refresh_sidebar(cx); });
+                        }),
                 )
                 .child(
                     rail_icon("sb-new", IconName::Plus, "新建会话", cx, move |_, _, cx| {
                         t_new.update(cx, |v, cx| { v.new_session(cx); });
                     }),
                 )
+                .child(rail_svg_icon("sb-automation", "icons/clock.svg", "自动化任务", cx, move |_, _, cx| {
+                    t_auto.update(cx, |v, cx| v.open_automation(cx));
+                }))
                 .child(div().flex_grow_1())
                 .child(
                     rail_icon("sb-settings", IconName::Settings, "设置", cx, move |_, _, cx| {
@@ -775,58 +799,73 @@ impl Render for SidebarView {
                         ),
                 )
                 .child(
-                    // 新建会话：38px、r12、白 12% 描边（web .newSession）
-                    div()
-                        .id("sb-new-session")
-                        .h(px(38.0))
+                    // 新建会话（web `.newSession`）：38 高、R12、0.5px l3 描边、底
+                    // button-elevated-fill、hover 换 button-floating-hover、14/500/22，
+                    // 行外边距 `0 (paint-inset + 1) 6`。官方 Button 承载 hover / active /
+                    // 焦点环 / 键盘激活；内容包一层是因为官方按钮的图标—文字间距由
+                    // 尺寸档决定（Medium = 8），web 是 label-gap 6。
+                    Button::new("sb-new-session")
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(theme::t().border_l3)
+                                .foreground(theme::t().text.into())
+                                .hover(theme::t().btn_floating_hover.into())
+                                .active(theme::t().btn_floating_hover.into()),
+                        )
+                        .h(px(m::SIDEBAR_NEW_SESSION_HEIGHT_PX))
                         .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_1p5()
-                        .mx_0p5()
-                        .mb_2()
-                        .rounded(px(12.0))
-                        // web SidebarRoot .newChat（alpha.4）：0.5px，色阶 l2→l3
+                        .mx(px(m::SIDEBAR_NEW_SESSION_MARGIN_INLINE_PX))
+                        .mb(px(m::SIDEBAR_NEW_SESSION_MARGIN_BOTTOM_PX))
+                        .rounded(px(m::SIDEBAR_NEW_SESSION_RADIUS_PX))
+                        .bg(theme::t().btn_elevated_fill)
                         .border(px(0.5))
                         .border_color(theme::t().border_l3)
-                        .bg(theme::t().surface)
                         .text_size(px(theme::FONT_ROW))
-                        .line_height(px(22.0))
+                        .line_height(px(m::SIDEBAR_NEW_SESSION_LEADING_PX))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::t().text)
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme::t().surface_2))
                         .on_click(move |_, _, cx| {
                             t_new.update(cx, |v, cx| { v.new_session(cx); });
                         })
-                        .child(Icon::new(IconName::Plus).size(px(16.0)))
-                        .child("新建会话"),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(m::SIDEBAR_LABEL_GAP_PX))
+                                .child(Icon::new(IconName::Plus).size(px(16.0)))
+                                .child("新建会话"),
+                        ),
                 )
                 .child(
-                    // 自动化任务导航行（A6：上游 sidebar.panellist 的
-                    // TaskManagerIcon 行——点击换中栏主面板，会话不动）
+                    // 自动化任务导航行（A6：上游 sidebar.panellist 的 TaskManagerIcon
+                    // 行——点击换中栏主面板，会话不动）。web `.panelRow`：32 高、
+                    // `padding: 5px calc(12 − 3)`、R12、gap = label-gap、14/22 一级字、
+                    // 图标 16 随字色；底色经 3px 透明边框内缩（这里用 3px 外边距等价）；
+                    // `.panelList` 与上一行 gap 2、自身 margin-bottom 8。宽栏不带 tooltip。
                     {
                         let t_auto = this.clone();
-                        div()
-                            .id("sb-automation")
-                            .h(px(34.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px_2()
-                            .rounded(px(8.0))
+                        Button::new("sb-automation")
+                            .custom(kit::quiet(cx, theme::t().text))
+                            .h(px(m::SIDEBAR_PANEL_ROW_HEIGHT_PX))
+                            .flex_none()
+                            .mt(px(m::SIDEBAR_PANEL_LIST_GAP_PX))
+                            .mb(px(m::SIDEBAR_PANEL_LIST_MARGIN_BOTTOM_PX))
+                            .mx(px(m::SIDEBAR_PAINT_INSET_PX))
+                            .px(px(m::SIDEBAR_ROW_INSET_PX))
+                            .rounded(px(m::SIDEBAR_PANEL_ROW_RADIUS_PX))
+                            .text_size(px(theme::FONT_ROW))
+                            .line_height(px(m::SIDEBAR_PANEL_ROW_LEADING_PX))
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme::t().hover))
                             .on_click(move |_, _, cx| {
                                 t_auto.update(cx, |v, cx| v.open_automation(cx));
                             })
-                            .child(gpui::svg().path("icons/clock.svg").size(px(16.0)).text_color(theme::t().text_2))
                             .child(
                                 div()
-                                    .text_size(px(theme::FONT_ROW))
-                                    .line_height(px(20.0))
-                                    .text_color(theme::t().text)
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(m::SIDEBAR_LABEL_GAP_PX))
+                                    .child(Icon::default().path("icons/clock.svg").size(px(16.0)))
                                     .child("自动化任务"),
                             )
                     },
@@ -1081,28 +1120,38 @@ impl Render for SidebarView {
                     )
                 })
                 .child(
-                    // 底部设置
+                    // 底部设置（web ui-settings-general `.triggerRow` > `.trigger`）：行
+                    // 上下外边距 4；钮 42 高、`padding: 0 calc(12 − 3)`、R12、gap =
+                    // label-gap、14/22 一级字、图标 16 随字色，底色经 3px 透明边框内缩
+                    // （3px 外边距等价）；带「设置」tooltip（web 还带快捷键 chip，本仓
+                    // 未绑定该快捷键，不画）。
                     div()
-                        .id("sb-settings")
-                        .h(px(32.0))
                         .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::t().hover))
-                        .on_click(move |_, _, cx| {
-                            t_settings.update(cx, |v, cx| { v.settings_open = true; cx.notify(); });
-                        })
-                        .child(Icon::new(IconName::Settings).size(px(16.0)).text_color(theme::t().text_3))
+                        .my(px(m::SIDEBAR_SETTINGS_ROW_MARGIN_PX))
                         .child(
-                            div()
+                            Button::new("sb-settings")
+                                .custom(kit::quiet(cx, theme::t().text))
+                                .h(px(m::SIDEBAR_SETTINGS_TRIGGER_HEIGHT_PX))
+                                .flex_none()
+                                .mx(px(m::SIDEBAR_PAINT_INSET_PX))
+                                .px(px(m::SIDEBAR_ROW_INSET_PX))
+                                .rounded(px(m::SIDEBAR_SETTINGS_TRIGGER_RADIUS_PX))
                                 .text_size(px(theme::FONT_ROW))
-                                .line_height(px(20.0))
-                                .text_color(theme::t().text_2)
-                                .child("设置"),
+                                .line_height(px(m::SIDEBAR_PANEL_ROW_LEADING_PX))
+                                .cursor_pointer()
+                                .tooltip("设置")
+                                .on_click(move |_, _, cx| {
+                                    t_settings.update(cx, |v, cx| { v.settings_open = true; cx.notify(); });
+                                })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(m::SIDEBAR_LABEL_GAP_PX))
+                                        .child(Icon::new(IconName::Settings).size(px(16.0)))
+                                        .child("设置"),
+                                ),
                         ),
                 );
         }

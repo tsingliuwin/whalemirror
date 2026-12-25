@@ -345,8 +345,8 @@ pub(crate) fn svg_icon_btn(
         .on_click(on_click)
 }
 
-/// 折叠栏 36×36 图标钮（web rail .iconButton）。图标 18px 超出官方 Size 档位
-/// （16/24），走子元素自带尺寸，内距清零。
+/// 折叠栏 36×36 图标钮（web rail `.collapsed .iconButton`：36×36、R12，一级字）。
+/// 图标 18px 超出官方 Size 档位（16/24），走子元素自带尺寸，内距清零。
 pub(crate) fn rail_icon(
     id: &'static str,
     icon: IconName,
@@ -356,14 +356,34 @@ pub(crate) fn rail_icon(
 ) -> Button {
     Button::new(id)
         .custom(crate::kit::quiet(cx, theme::t().text))
-        .size(px(36.0))
+        .size(px(dsh_gpui::ui_metrics::SIDEBAR_RAIL_CONTROL_PX))
         .flex_none()
         .p_0()
-        .rounded(px(10.0))
+        .rounded(px(dsh_gpui::ui_metrics::SIDEBAR_RAIL_RADIUS_PX))
         .cursor_pointer()
         .tooltip(tooltip)
         .on_click(on_click)
-        .child(Icon::new(icon).size(px(18.0)))
+        .child(Icon::new(icon).size(px(dsh_gpui::ui_metrics::SIDEBAR_RAIL_ICON_PX)))
+}
+
+/// `rail_icon` 的自有资产版（官方 icons 目录之外的 svg，如 `icons/clock.svg`）。
+pub(crate) fn rail_svg_icon(
+    id: &'static str,
+    icon_path: &'static str,
+    tooltip: &'static str,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    Button::new(id)
+        .custom(crate::kit::quiet(cx, theme::t().text))
+        .size(px(dsh_gpui::ui_metrics::SIDEBAR_RAIL_CONTROL_PX))
+        .flex_none()
+        .p_0()
+        .rounded(px(dsh_gpui::ui_metrics::SIDEBAR_RAIL_RADIUS_PX))
+        .cursor_pointer()
+        .tooltip(tooltip)
+        .on_click(on_click)
+        .child(Icon::default().path(icon_path).size(px(dsh_gpui::ui_metrics::SIDEBAR_RAIL_ICON_PX)))
 }
 /// 侧栏会话行（web .sessionRow：32px、r8、选中/hover 白 8%，
 /// 右侧时间 hover 时切换为「…」操作钮）。操作钮是官方 Button.dropdown_menu：

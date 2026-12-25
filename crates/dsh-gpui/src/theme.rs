@@ -125,6 +125,12 @@ pub struct Tokens {
     /// `--dsw-alias-markdown-tag`（右栏 dock 激活芯片底；亮 = bluish-75 /
     /// 暗 = bluish-850）。
     pub tag_fill: Rgba,
+    /// `--dsw-alias-button-elevated-fill`（侧栏「新建会话」底；亮 = bluish-00 /
+    /// 暗 = bluish-750）。
+    pub btn_elevated_fill: Rgba,
+    /// `--dsw-alias-button-floating-hover`（其 hover 底；亮 = bluish-75 / 暗 =
+    /// bluish-800）。
+    pub btn_floating_hover: Rgba,
 }
 
 /// 暗色主题（`body[data-ds-dark-theme]`）。
@@ -174,6 +180,8 @@ pub const DARK: Tokens = Tokens {
     tag_subtool_fg: rgb_const(0xcb975f),        // mix(amber-600 62%, label-3)
     tag_subtool_bg: rgb_const(0x252421),        // mix(amber-900 58%, layer-1)
     tag_fill: rgb_const(0x2c2c2e),              // neutral-bluish-850
+    btn_elevated_fill: rgb_const(0x43454a),     // neutral-bluish-750
+    btn_floating_hover: rgb_const(0x353638),    // neutral-bluish-800
 };
 
 /// 亮色主题（`body` 默认段）。
@@ -223,6 +231,8 @@ pub const LIGHT: Tokens = Tokens {
     tag_subtool_fg: rgb_const(0xba864f),        // mix(amber-600 62%, label-3)
     tag_subtool_bg: rgb_const(0xfef9f1),        // mix(amber-100 58%, layer-1)
     tag_fill: rgb_const(0xf1f3f5),              // neutral-bluish-75
+    btn_elevated_fill: rgb_const(0xffffff),     // neutral-bluish-00
+    btn_floating_hover: rgb_const(0xf1f3f5),    // neutral-bluish-75
 };
 
 static ACTIVE: RwLock<Tokens> = RwLock::new(DARK);

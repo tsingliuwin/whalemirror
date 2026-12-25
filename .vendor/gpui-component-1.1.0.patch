@@ -330,3 +330,179 @@
      /// Sets the header of the dialog, rendered above the title and content.
      pub(crate) fn header(mut self, header: impl IntoElement) -> Self {
          self.header = Some(header.into_any_element());
+--- a/src/tab/tab.rs
++++ b/src/tab/tab.rs
+@@ -545,6 +545,22 @@
+     }
+ }
+ 
++/// [dsh] How a selected [`TabVariant::Underline`] tab paints its active bar, for
++/// designs that inset and round it instead of running it the full width of the
++/// tab's bottom edge. Set it with [`Tab::underline_indicator`].
++#[derive(Debug, Clone, Copy)]
++pub struct UnderlineIndicator {
++    /// Inset from each side edge of the tab.
++    pub inset: Pixels,
++    /// How far the bar reaches below the tab's bottom edge, over whatever the
++    /// tab sits on.
++    pub below: Pixels,
++    pub height: Pixels,
++    pub radius: Pixels,
++    /// Text colour of a resting tab while hovered, in place of the variant's.
++    pub hover_foreground: Option<Hsla>,
++}
++
+ /// A Tab element for the [`super::TabBar`].
+ ///
+ /// Its variant decides the corner radius; a radius set with `.rounded(..)`
+@@ -567,8 +583,8 @@
+     pub(super) indicator_active: bool,
+     pub(super) indicator_ready: bool,
+     /// Animation epoch of the [`super::TabBar`] indicator; increments on every
+-    /// tab switch. Used to key the selected tab's text color fade so it
+-    /// restarts in sync with the indicator slide.
++    /// tab switch. Used to key the selected tab's text color fade so it restarts
++    /// in sync with the indicator slide.
+     pub(super) indicator_epoch: u64,
+     /// Whether a [`TabVariant::Folder`] tab draws the divider after it.
+     pub(super) separator: bool,
+@@ -576,6 +592,8 @@
+     /// there rather than in a hover group, which would replace the caller's.
+     pub(super) hovered: bool,
+     pub(super) max_width: Option<Pixels>,
++    /// [dsh] Painted in place of the selected `Underline` tab's bottom border.
++    underline_indicator: Option<UnderlineIndicator>,
+     pub(super) on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+ }
+ 
+@@ -631,6 +649,7 @@
+             variant: TabVariant::default(),
+             size: Size::default(),
+             max_width: None,
++            underline_indicator: None,
+             on_click: None,
+         }
+     }
+@@ -694,6 +713,15 @@
+         self
+     }
+ 
++    /// [dsh] Paint the selected tab's underline as a bar inset from the tab's
++    /// side edges, rounded, and reaching [`UnderlineIndicator::below`] past its
++    /// bottom edge, in place of the variant's full-width bottom border. The bar
++    /// takes the variant's selected border colour.
++    pub fn underline_indicator(mut self, indicator: UnderlineIndicator) -> Self {
++        self.underline_indicator = Some(indicator);
++        self
++    }
++
+     /// Use Folder variant.
+     pub fn folder(mut self) -> Self {
+         self.variant = TabVariant::Folder;
+@@ -728,13 +756,20 @@
+     }
+ 
+     /// Set index to the tab.
+-    pub(crate) fn ix(mut self, ix: usize) -> Self {
++    ///
++    /// [dsh] Public so a tab can be rendered outside a [`super::TabBar`], inside
++    /// a bare `gpui_base::Tabs` list: the index is also the tab's element id and
++    /// keys its focus handle, so every tab of a list needs its own. Its position
++    /// in the list is set with [`Tab::set_position`], public for the same reason.
++    pub fn ix(mut self, ix: usize) -> Self {
+         self.ix = ix;
+         self.base = self.base.id(ix);
+         self
+     }
+ 
+-    pub(super) fn set_position(mut self, position: usize, size: usize) -> Self {
++    /// [dsh] Public for the same reason as [`Tab::ix`]: a tab outside a
++    /// [`super::TabBar`] reports its own position in the list.
++    pub fn set_position(mut self, position: usize, size: usize) -> Self {
+         self.base = self.base.set_position(position, size);
+         self
+     }
+@@ -814,6 +849,13 @@
+         if self.disabled {
+             hover_style = self.variant.disabled(self.selected, cx);
+         }
++        // [dsh] The caller's bar replaces the selected tab's bottom border.
++        let underline_bar = self
++            .underline_indicator
++            .filter(|_| self.variant == TabVariant::Underline);
++        if let Some(hover_foreground) = underline_bar.and_then(|bar| bar.hover_foreground) {
++            hover_style.fg = hover_foreground;
++        }
+         let tab_bar_prefix = self.tab_bar_prefix.unwrap_or_default();
+         if !tab_bar_prefix {
+             // The first tab meets the bar's start edge, so it drops that border.
+@@ -840,12 +882,21 @@
+         } else {
+             &normal_style
+         };
++        // [dsh] The bar only shows on the selected tab, in the colour the state
++        // gives its border.
++        let underline_bar = underline_bar
++            .filter(|_| self.selected)
++            .map(|bar| (bar, tab_style.border_color));
+         let radius = self.variant.radius(self.size, cx);
+         let inner_radius = self.variant.inner_radius(self.size, cx);
+         let inner_paddings = self.variant.inner_paddings(self.size);
+         let inner_margins = self.variant.inner_margins(self.size);
+         let inner_height = self.variant.inner_height(self.size);
+         let height = self.variant.height(self.size);
++        // [dsh] A height the caller set with `.h(..)` takes the variant's place,
++        // as a radius it set does. Both go through the same style refinement, so
++        // the variant's own `.h` is skipped rather than layered.
++        let caller_height = self.base.style().size.height;
+         let aria_label = self.a11y_label();
+         let folder = self.variant == TabVariant::Folder;
+         let metrics = FolderTabMetrics::new(self.size, cx);
+@@ -881,7 +932,9 @@
+         };
+         // Underline paints its active state via the bottom `border_color`.
+         let selected_outer_border_color =
+-            if suppress_active_visual && self.variant == TabVariant::Underline {
++            if self.variant == TabVariant::Underline
++                && (suppress_active_visual || underline_bar.is_some())
++            {
+                 cx.theme().transparent
+             } else {
+                 selected_style.border_color
+@@ -1020,9 +1073,13 @@
+             .gap_1()
+             .items_center()
+             .flex_shrink_0()
+-            .h(height)
++            .map(|this| match caller_height {
++                Some(_) => this,
++                None => this.h(height),
++            })
+             // A folder tab's curves reach past its bounds.
+-            .when(!folder, |this| this.overflow_hidden())
++            // [dsh] So does a bar that reaches below the tab.
++            .when(!folder && underline_bar.is_none(), |this| this.overflow_hidden())
+             .map(|this| match self.size {
+                 Size::XSmall => this.text_xs(),
+                 Size::Large => this.text_base(),
+@@ -1091,6 +1148,20 @@
+                         .bg(cx.theme().border),
+                 )
+             })
++            .when_some(underline_bar, |this, (bar, color)| {
++                this.child(
++                    div()
++                        .absolute()
++                        .left(bar.inset)
++                        .right(bar.inset)
++                        // An absolute box is placed against the padding edge, so
++                        // the tab's own bottom border counts towards `below`.
++                        .bottom(-(bar.below + tab_style.borders.bottom))
++                        .h(bar.height)
++                        .rounded(bar.radius)
++                        .bg(color),
++                )
++            })
+             .when(has_inline_inner_bg, |this| {
+                 this.child(
+                     div()

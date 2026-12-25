@@ -46,12 +46,15 @@ use dsh_web::WebTool;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_base::input::{Editor, EditorState};
+use gpui_base::Tabs;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::popover::{Popover, PopoverState};
 use gpui_component::progress::ProgressCircle;
 use gpui_component::Placement;
+use gpui_component::tab::{Tab, UnderlineIndicator};
+use gpui_component::Selectable as _;
 use gpui_component::{Disableable, WindowExt, Icon, IconName, Root, Sizable as _, Side, Size, StyledExt, TitleBar};
 use dsh_gpui::{
     ToolBlock, child_path, files_failure_line, order_entries,
@@ -8848,77 +8851,77 @@ impl AppView {
             .child(self.render_tabs(this, snap))
     }
 
-    /// 对话 / 轨迹 tab 条（13/16 wt500，激活蓝 + 2px 底条）。
+    /// 对话 / 轨迹 / 自动化任务 tab 条：官方 `gpui_base::Tabs`（tablist 语义 +
+    /// 方向键 / Home / End / Enter 键盘契约）套官方 `Tab::underline()`，几何与
+    /// 色值按上游 ConversationRoot `.tab` / `.tabs` 钉在实例样式上。
     ///
-    /// 上游 ConversationRoot.module.css `.tab`：可视行 16px + 下 9px，但**按压区**
-    /// 35px——`padding: 10px 10px 9px` 配 `margin: -10px -10px 0`，负外边距把
-    /// 上 10px 与左右各 10px 撑进相邻留白，布局仍停在文本盒；激活条左右各内缩
-    /// 10px（只压文字，不压整块热区）。曾用 pb11 + 默认零左右内距（热区只有
-    /// 文字本身，且条与文字同宽）。
-    fn render_tabs(&self, this: Entity<AppView>, snap: &ChatSnap) -> Div {
+    /// 上游 `.tab`：可视行 16px + 下 9px，但**按压区** 35px——`padding: 10px 10px 9px`
+    /// 配 `margin: -10px -10px 0`，负外边距把上 10px 与左右各 10px 撑进相邻留白，
+    /// 布局仍停在文本盒（label 间距 = `.viewTabs` 的 gap 32）。激活条左右各内缩
+    /// 10px、下探 1px 压住 header 分隔线（只压文字，不压整块热区）——官方的激活条
+    /// 是整宽直角底边框，走 vendor 的 `underline_indicator` 外观位。web 无 hover 态
+    /// （官方 Underline 的 hover 会升激活色，一并钉回三级字）。
+    ///
+    /// 不用官方 `TabBar`：它自带滑动指示器动画、横向滚动条与整条底部分隔线，
+    /// web 三样都没有。
+    fn render_tabs(&self, this: Entity<AppView>, snap: &ChatSnap) -> Tabs {
         use dsh_gpui::ui_metrics as m;
-        let t1 = this.clone();
-        let t2 = this.clone();
-        let t3 = this;
-        let tab = |id: &'static str, label: &'static str, active: bool, t: Entity<AppView>| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .h(px(m::TAB_PRESS_HEIGHT_PX))
-                .mt(px(-m::TAB_PAD_TOP_PX))
-                .px(px(m::TAB_HIT_INLINE_PX))
-                .pt(px(m::TAB_PAD_TOP_PX))
-                .pb(px(m::TAB_PAD_BOTTOM_PX))
-                .relative()
-                .text_size(px(theme::FONT_TAB))
-                .line_height(px(m::TAB_TEXT_HEIGHT_PX))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { theme::t().accent } else { theme::t().text_3 })
-                .hover(|s| s.text_color(theme::t().text_2))
-                // 激活条：贴底 2px、左右内缩命中区外扩量（上游 ::after
-                // left/right: var(--dsh-tab-hit-inline)、bottom:-1px、R2）
-                .when(active, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .bottom(px(-1.0))
-                            .left(px(m::TAB_HIT_INLINE_PX))
-                            .right(px(m::TAB_HIT_INLINE_PX))
-                            .h(px(m::TAB_INDICATOR_HEIGHT_PX))
-                            .rounded(px(m::TAB_INDICATOR_RADIUS_PX))
-                            .bg(theme::t().accent),
-                    )
-                })
-                .on_click(move |_, _, cx| {
-                    // tab 状态在 ChatView 上；其 notify 沿祖先链把 AppView
-                    // 一并置脏，header 高亮下帧刷新
-                    let tab = match label {
-                        "轨迹" => CenterTab::Trajectory,
-                        "自动化任务" => CenterTab::Automation,
-                        _ => CenterTab::Conversation,
-                    };
-                    t.read_with(cx, |v, _| v.chat.clone())
-                        .update(cx, |c, cx| {
-                            c.tab = tab;
-                            cx.notify();
-                        });
-                })
-                .child(label)
+        let tk = theme::t();
+        let indicator = UnderlineIndicator {
+            inset: px(m::TAB_HIT_INLINE_PX),
+            below: px(m::TAB_INDICATOR_BELOW_PX),
+            height: px(m::TAB_INDICATOR_HEIGHT_PX),
+            radius: px(m::TAB_INDICATOR_RADIUS_PX),
+            hover_foreground: Some(tk.text_3.into()),
         };
-        // 上游 .tabs：margin-top 10、padding-left 8、gap 20（曾用 gap 36）
-        div()
+        const TABS: [(CenterTab, &str); 3] = [
+            (CenterTab::Conversation, "对话"),
+            (CenterTab::Trajectory, "轨迹"),
+            (CenterTab::Automation, "自动化任务"),
+        ];
+        Tabs::new("session-tabs")
+            // 上游 .tabs：margin-top 10、padding-left 8
             .mt(px(m::TABS_MARGIN_TOP_PX))
             .pl(px(m::TABS_PAD_LEFT_PX))
             .flex()
             .gap(px(m::TABS_GAP_PX))
-            .child(tab("tab-chat", "对话", snap.tab == CenterTab::Conversation, t1))
-            .child(tab("tab-traj", "轨迹", snap.tab == CenterTab::Trajectory, t2))
-            .child(tab(
-                "tab-auto",
-                "自动化任务",
-                snap.tab == CenterTab::Automation,
-                t3,
-            ))
+            .children(TABS.into_iter().enumerate().map(|(ix, (tab, label))| {
+                let t = this.clone();
+                Tab::new()
+                    .ix(ix)
+                    .underline()
+                    .underline_indicator(indicator)
+                    .aria_label(label)
+                    .selected(snap.tab == tab)
+                    .set_position(ix + 1, TABS.len())
+                    // 按压区 35px；负上边距把它撑进容器上方的 10px 留白，布局行仍是 25px
+                    .h(px(m::TAB_PRESS_HEIGHT_PX))
+                    .mt(px(-m::TAB_PAD_TOP_PX))
+                    // 左右内距 10px 与负外边距相抵：布局盒 = 文本宽，热区左右各外扩 10px
+                    .mx(px(-m::TAB_HIT_INLINE_PX))
+                    .px(px(m::TAB_HIT_INLINE_PX))
+                    .pt(px(m::TAB_INNER_SHIFT_PX))
+                    .cursor_pointer()
+                    // 文字 13/16 wt500（官方内层默认 text_sm + 行高 1.25，由子元素钉死）
+                    .child(kit::label(label, theme::FONT_TAB, m::TAB_TEXT_HEIGHT_PX).font_weight(FontWeight::MEDIUM))
+                    .on_click(move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        // tab 状态在 ChatView 上；其 notify 沿祖先链把 AppView
+                        // 一并置脏，header 高亮下帧刷新
+                        let chat = t.read(cx).chat.clone();
+                        chat.update(cx, |c, cx| {
+                            c.tab = tab;
+                            cx.notify();
+                        });
+                        // 官方 Tab 按下即夺焦点（键盘激活时焦点本就该留在 tab 上）；
+                        // 指针点击把焦点还给 composer，切页签不打断输入
+                        if matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_))
+                            && tab != CenterTab::Automation
+                        {
+                            let input = t.read(cx).input.clone();
+                            input.update(cx, |state, cx| state.focus(window, cx));
+                        }
+                    })
+            }))
     }
 
     /// 底部 composer 区：输入卡 + 统计行（web composer.dock 槽，卡下 footer）。

@@ -55,9 +55,11 @@ pub const SEARCH_CLEAR_RADIUS_PX: f32 = RADIUS_SM_PX;
 // `.tab` 的可视文本行只有 25px（16px 行 + 下方 9px），但**按压区**是 35px：
 // `min-height: 35px` + `margin: -10px calc(-1*10px) 0` + `padding: 10px 10px 9px`
 // ——负外边距把 35px 盒撑进标题行上方的 10px 边距、并左右各外扩 10px，布局
-// 仍停在文本盒上。激活条（`::after`）高 2px、贴底 `-1px`，左右各内缩 10px
-// 让条只压在文字下方而不是整个按压区。`.tabs` 容器 gap 20、padding-left 8、
-// margin-top 10。
+// 仍停在文本盒上（label 间距 = `.viewTabs` 的 gap）。激活条（`::after`）高 2px、
+// 贴底 `-1px`（下探 1px 压住 header 分隔线），左右各内缩 10px 让条只压在文字
+// 下方而不是整个按压区。`.tabs` 容器 margin-top 10、padding-left 8；tab 本身在
+// `.viewTabs`（role=tablist）里，gap 32（2026-10-20 上游 5ff29190ed8 起把 tab 组
+// 与「更多」菜单分开排：`.tabs` 的 gap 20 是两组之间的，不是 tab 之间的）。
 pub const TAB_HIT_INLINE_PX: f32 = 10.0;
 pub const TAB_PAD_TOP_PX: f32 = 10.0;
 pub const TAB_PRESS_HEIGHT_PX: f32 = 35.0;
@@ -65,7 +67,13 @@ pub const TAB_TEXT_HEIGHT_PX: f32 = 16.0;
 pub const TAB_PAD_BOTTOM_PX: f32 = 9.0;
 pub const TAB_INDICATOR_HEIGHT_PX: f32 = 2.0;
 pub const TAB_INDICATOR_RADIUS_PX: f32 = 2.0;
-pub const TABS_GAP_PX: f32 = 20.0;
+pub const TAB_INDICATOR_BELOW_PX: f32 = 1.0;
+/// 官方 `Tab::underline()`（Medium 档）把 16px 文本行装在 26px 内盒里（上外边距
+/// 3px），内盒顶贴着按压区的内容顶——文本行上缘落在 8px。web 是 10px
+/// （`padding-top: 10px`），补 2px 上内距。实测（debug 宿主）：上内距 0 → 字形顶
+/// 在按压区下 10px，4 → 14px，逐像素线性，2 即 web 位（与手搓版同一行）。
+pub const TAB_INNER_SHIFT_PX: f32 = 2.0;
+pub const TABS_GAP_PX: f32 = 32.0;
 pub const TABS_PAD_LEFT_PX: f32 = 8.0;
 pub const TABS_MARGIN_TOP_PX: f32 = 10.0;
 
@@ -520,13 +528,16 @@ mod tests {
         assert_eq!(TAB_PAD_TOP_PX, 10.0);
         // 左右外扩量（命中区加宽）
         assert_eq!(TAB_HIT_INLINE_PX, 10.0);
-        // 激活条 2px、R2、左右内缩 = 命中区外扩量（条只压文字）
+        // 激活条 2px、R2、左右内缩 = 命中区外扩量（条只压文字），下探 1px 压分隔线
         assert_eq!(TAB_INDICATOR_HEIGHT_PX, 2.0);
         assert_eq!(TAB_INDICATOR_RADIUS_PX, 2.0);
-        // .tabs：gap 20 / padding-left 8 / margin-top 10
-        assert_eq!(TABS_GAP_PX, 20.0);
+        assert_eq!(TAB_INDICATOR_BELOW_PX, 1.0);
+        // .tabs：margin-top 10 / padding-left 8；tab 之间 = .viewTabs 的 gap 32
+        assert_eq!(TABS_GAP_PX, 32.0);
         assert_eq!(TABS_PAD_LEFT_PX, 8.0);
         assert_eq!(TABS_MARGIN_TOP_PX, 10.0);
+        // 官方内盒顶贴内容顶，文本行上缘 8px；补的内距一比一压下去，校回 web 的 10px
+        assert_eq!(8.0 + TAB_INNER_SHIFT_PX, TAB_PAD_TOP_PX);
         // 按压区高度（35）远大于可视行（25）——这就是本轮要修的热区
         let visual = TAB_TEXT_HEIGHT_PX + TAB_PAD_BOTTOM_PX;
         assert!(TAB_PRESS_HEIGHT_PX > visual, "按压区 {TAB_PRESS_HEIGHT_PX} 应大于可视行 {visual}");

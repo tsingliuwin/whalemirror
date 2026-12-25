@@ -15,6 +15,7 @@
     src/text/mod.rs
     src/menu/{dropdown_menu,menu_item,popup_menu}.rs
     src/dialog/dialog.rs
+    src/tab/tab.rs
   gpui-base-1.1.0.patch    # 基线 → vendor 的完整补丁（a/ b/ 相对 crate 根）
   gpui-component-1.1.0.patch
   attic/                    # 旧版本的基线与补丁（0.9.0 / 0.9.1），只作考古
@@ -103,6 +104,21 @@ fuzz 落位必做三项核对（fuzz 3 会把上下文行贴到别的分支上�
   自己画头行（22/24/12 内距、16/24/500、警示图标、28px 关闭钮），补丁把「无障碍
   名称」与「官方标题行」解耦。卡的其余外观（底色 / 圆角 / 投影 / 宽度 / 内距）
   实例样式本就能盖，不需要补丁。经 `kit::modal` 使用。
+- `gpui-component/src/tab/tab.rs`（2026-12-25，#149 会话头 tabs 迁移）：
+  `Tab::underline_indicator(UnderlineIndicator)` 与 `Tab::ix` / `Tab::set_position`
+  公开。官方 `Underline` 变体的激活条是 tab 的整宽底边框（2px、直角、不可内缩），
+  hover 字色写死成激活色；web 的会话头 tab 是「左右各内缩 10px、R2、下探 1px压住
+  分隔线」的圆角条，且无 hover 态。补丁让调用处给一个只读外观位（`inset` / `below` /
+  `height` / `radius` / `hover_foreground`），设了就画一条绝对定位的条代替底边框
+  （颜色仍取该状态自己的边框色，即主题 `primary`），并放开该 tab 的 `overflow_hidden`
+  让条能探出底边。`ix` / `set_position` 原是 crate / 模块内可见（只由 `TabBar` 设），
+  而前者同时是元素 id 与焦点句柄的键——本仓把 tab 直接放进 `gpui_base::Tabs`（要
+  tablist 语义与方向键导航，不要 `TabBar` 的滑动指示器动画与横向滚动条），不公开
+  会让同列表的 tab 共用一个焦点句柄。另加一条通用规则：调用处用 `.h(..)` 设过
+  高度就不再套变体自己的高度（`.h` 与变体的 `.h` 写的是同一个样式精修，后写的
+  官方值会盖掉调用处的；`.rounded(..)` 本来就是这个语义）。tab 的其余几何
+  （35px 命中区 / 10px 内距 / 13·16·500）实例样式本就能盖。经
+  `main.rs::render_tabs` 使用。
 
 **B. 本地专用扩展点**（上游无对应接口，长期保留）
 

@@ -17,7 +17,6 @@ pub mod settings_merge;
 pub mod worktree_host;
 pub mod reasoning_efforts;
 pub mod shell_exit;
-pub mod stat_popup;
 pub mod stat_reading;
 pub mod title_marquee;
 pub mod turn_error;

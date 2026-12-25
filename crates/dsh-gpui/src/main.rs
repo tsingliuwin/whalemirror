@@ -49,7 +49,9 @@ use gpui_base::input::{Editor, EditorState};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::popover::{Popover, PopoverState};
 use gpui_component::progress::ProgressCircle;
+use gpui_component::Placement;
 use gpui_component::{Disableable, WindowExt, Icon, IconName, Root, Sizable as _, Side, Size, StyledExt, TitleBar};
 use dsh_gpui::{
     ToolBlock, child_path, files_failure_line, order_entries,
@@ -1481,14 +1483,16 @@ impl TurnUsage {
     }
 }
 
-/// 紧凑 token 数（web formatTokens：<1k 原样，<1M 一位小数千位，其余百万）。
-/// composer 统计 pill 的对话框种类（web StatsPills 互斥 slot）。
+/// composer 统计条上的浮层（上游 StatsPills 的两个 `DialogPill` 与 ContextMeter
+/// 的面板共用一个互斥槽：整条 dock 上同时最多一个）。
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum StatDialogKind {
-    /// 会话统计（模型用时/工具调用用时/TTFT/TPS）。
+enum DockPopup {
+    /// 会话统计（模型用时 / 工具调用用时 / TTFT / TPS）。
     Gauge,
-    /// Token 用量（输入/缓存读/缓存写/输出）。
+    /// Token 用量（总量 / 缓存命中 / 四桶明细）。
     Usage,
+    /// 上下文占用构成。
+    Meter,
 }
 
 /// 上下文占用环（上游 ContextMeter `.trigger` 的 14px 环、2px 描边，颜色
@@ -1502,13 +1506,97 @@ fn ring_meter(percent: u32) -> ProgressCircle {
         .size(px(14.0))
 }
 
-/// 占用构成面板（上游 ContextMeter `.panel`：264 宽、12 内距、R16、
-/// menu 底 + elevation-prominent；12/20）。头行「上下文已用 N% ~已用 / 容量」，
-/// 4px 三段色条（系统提示词 / 工具定义 / 对话消息），下方图例行。
-fn context_meter_panel(
+/// 统计条浮层的卡规格：统计面板宽随最宽行（下限 300 / 上限 440）、16 内距；
+/// 上下文面板定宽 264、12 内距。
+#[derive(Clone, Copy)]
+enum DockPanel {
+    Stat,
+    Meter,
+}
+
+/// composer 统计条上的浮层（上游 StatsPills `DialogPill` / ContextMeter）：官方
+/// `Popover` 受控开合——点触发器开合、Esc 关、点浮层外关、点浮层内不关（用户
+/// 可能要选中数字），焦点进浮层、关闭后归位。定位对齐 web：面板在触发器上方、
+/// 左缘对齐、间距 8px（`bottom: anchor(top) + 8px; left: anchor(left)`），越界由
+/// 官方夹在窗口内。卡 chrome 钉 web 的 stat-dialog / context 面板：menu 底、R16、
+/// elevation-prominent。`content` 每次重画都会跑。
+fn dock_popover(
+    id: &'static str,
+    popup: DockPopup,
+    open: bool,
+    app: &Entity<AppView>,
+    panel: DockPanel,
+    trigger: Button,
+    content: impl Fn(&mut PopoverState, &mut Window, &mut Context<PopoverState>) -> AnyElement + 'static,
+) -> Popover {
+    let t = app.clone();
+    let popover = Popover::new(id)
+        .anchor(Anchor::BottomLeft)
+        .offset(px(8.0))
+        .open(open)
+        .on_open_change(move |open, _, cx| {
+            t.update(cx, |v, cx| {
+                v.set_dock_popup(popup, *open);
+                cx.notify();
+            });
+        })
+        .rounded(px(dsh_gpui::ui_metrics::RADIUS_LG_PX))
+        .shadow(theme::elevation_prominent());
+    let popover = match panel {
+        DockPanel::Stat => popover.p(px(16.0)).min_w(px(300.0)).max_w(px(440.0)),
+        DockPanel::Meter => popover.p(px(12.0)).w(px(264.0)),
+    };
+    popover.trigger(trigger).content(content)
+}
+
+/// 可点的 pill（上游 `button.pill` / ContextMeter `.trigger`）：官方 `Button`，
+/// gap 6、pad 1/8、R8、12/20、数值等宽；静息三级字，hover 与展开时铺 hover 底并
+/// 升二级字。子元素由调用处加。
+fn dock_pill(id: &'static str, open: bool, cx: &App) -> Button {
+    let tk = theme::t();
+    let fg = pill_fg(open);
+    Button::new(id)
+        .custom(kit::quiet_hover_fg(cx, fg, tk.text_2))
+        .h(px(theme::STATS_PILL_LEADING_PX + 2.0))
+        .gap(px(6.0))
+        .px(px(8.0))
+        .rounded(px(theme::STATS_PILL_RADIUS_PX))
+        .text_size(px(theme::STATS_PILL_FONT_PX))
+        .line_height(px(theme::STATS_PILL_LEADING_PX))
+        .cursor_pointer()
+        .when(open, |b| b.bg(tk.hover))
+}
+
+/// 静态读数 pill（上游 `PlainPill`：没有对话框可开，不邀请交互）。
+fn dock_static_pill() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(8.0))
+        .py(px(1.0))
+        .rounded(px(theme::STATS_PILL_RADIUS_PX))
+        .text_size(px(theme::STATS_PILL_FONT_PX))
+        .line_height(px(theme::STATS_PILL_LEADING_PX))
+        .text_color(theme::t().text_3)
+}
+
+/// pill 上的字色：展开升二级字，否则三级字（与 hover 的升级同色）。
+fn pill_fg(open: bool) -> Rgba {
+    if open {
+        theme::t().text_2
+    } else {
+        theme::t().text_3
+    }
+}
+
+/// 上下文占用面板的内容（上游 ContextMeter `.panel`：12/20）。头行「上下文已用
+/// N% ~已用 / 容量」，4px 三段色条（系统提示词 / 工具定义 / 对话消息），下方
+/// 图例行。卡 chrome 与定位在 `dock_popover` 上，这里只是内容。
+fn context_meter_content(
     occupancy: &dsh_gpui::context_meter::ContextOccupancy,
     breakdown: &dsh_gpui::context_meter::ContextBreakdown,
-) -> Div {
+) -> AnyElement {
     use dsh_gpui::context_meter as meter;
     let tk = theme::t();
     // 色相照上游：系统 = neutral-bluish-400、工具 = violet-400 字面、
@@ -1576,58 +1664,76 @@ fn context_meter_panel(
                 ),
         );
     }
-    div()
-        .absolute()
-        .bottom(px(30.0))
-        .left(px(0.0))
-        .right(px(0.0))
+    // 头行（web `.header`：gap 6；读数与「~已用 / 容量」主字色 500，后者尾对齐）
+    let header = div()
         .flex()
-        .justify_center()
+        .items_center()
+        .gap(px(6.0))
+        .child(div().text_color(tk.text_3).child("上下文已用"))
         .child(
             div()
-                .w(px(264.0))
-                .p(px(12.0))
-                .rounded(px(dsh_gpui::ui_metrics::RADIUS_LG_PX))
-                .bg(tk.menu)
-                .shadow(theme::elevation_prominent())
-                .text_size(px(12.0))
-                .line_height(px(20.0))
-                .text_color(tk.text_2)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(div().text_color(tk.text_3).child("上下文已用"))
-                        .child(div().text_color(tk.text).child(reading))
-                        .child(
-                            div()
-                                .ml_auto()
-                                .text_color(tk.text)
-                                .child(format!(
-                                    "~{} / {}",
-                                    meter::format_tokens_compact(occupancy.used_tokens),
-                                    meter::format_tokens_compact(occupancy.context_window)
-                                )),
-                        ),
-                )
-                .child(bar)
-                .child(legend),
+                .text_color(tk.text)
+                .font_weight(FontWeight::MEDIUM)
+                .child(reading),
         )
+        .child(
+            div()
+                .ml_auto()
+                .text_color(tk.text)
+                .font_weight(FontWeight::MEDIUM)
+                .child(format!(
+                    "~{} / {}",
+                    meter::format_tokens_compact(occupancy.used_tokens),
+                    meter::format_tokens_compact(occupancy.context_window)
+                )),
+        );
+    div()
+        .w_full()
+        .text_size(px(12.0))
+        .line_height(px(20.0))
+        .text_color(tk.text_2)
+        .child(header)
+        .child(bar)
+        .child(legend)
+        .into_any_element()
 }
 
-/// 统计对话框面板（web stat-dialog.module.css：r12 menu 面、描边重绑进
-/// elevation-prominent；标题行 + 0.5px 分隔线 + dt/dd 行，12/18 字号）。
-/// 定位在 pill 行上方水平居中（上游逐 pill 锚定 + viewport clamp 简化）。
-fn stat_dialog_panel(kind: StatDialogKind, stats: &crate::chat::SessionStats) -> Div {
-    let (title, icon) = match kind {
-        StatDialogKind::Gauge => ("会话统计", IconName::LayoutDashboard),
-        StatDialogKind::Usage => ("Token 用量", IconName::ChartPie),
+/// 统计面板的内容（web stat-dialog.module.css：标题行 + 0.5px 分隔线 + dt/dd
+/// 表，12/18 字号；标题与右侧标题值主字色 500，dt 三级字、dd 二级字右对齐，
+/// 行距 6、列间 16，dt 最窄 76）。活动面板的标题值是「N 轮 M 步」（上游
+/// `titleValue`），用量面板是精确总量。卡 chrome 与定位在 `dock_popover` 上。
+fn stat_dialog_content(popup: DockPopup, stats: &crate::chat::SessionStats) -> AnyElement {
+    let tk = theme::t();
+    let (title, icon): (&str, AnyElement) = match popup {
+        // 上游用 gauge / database 两个线性图标；本仓图标集没有 gauge，活动 pill
+        // 沿用 dashboard 图标，用量 pill 用数据库图标（与转录 footer 同一份 svg）
+        DockPopup::Gauge => (
+            "会话统计",
+            Icon::new(IconName::LayoutDashboard)
+                .size(px(14.0))
+                .into_any_element(),
+        ),
+        DockPopup::Usage => (
+            "Token 用量",
+            // svg 不继承字色（官方 Icon 也是显式给色），currentColor 缺色时不出图
+            gpui::svg()
+                .path("icons/database.svg")
+                .size(px(14.0))
+                .flex_none()
+                .text_color(tk.text)
+                .into_any_element(),
+        ),
+        DockPopup::Meter => unreachable!("上下文面板走 context_meter_content"),
     };
-    let mut headline: Option<String> = None;
+    let total = stats.input_tokens.saturating_add(stats.output_tokens);
+    let title_value = match popup {
+        DockPopup::Gauge => format!("{} 轮 {} 步", stats.turns, stats.steps),
+        DockPopup::Usage => format_tokens_exact(total),
+        DockPopup::Meter => unreachable!(),
+    };
     let mut rows: Vec<(&'static str, String)> = Vec::new();
-    match kind {
-        StatDialogKind::Gauge => {
+    match popup {
+        DockPopup::Gauge => {
             if stats.llm_ms > 0 {
                 rows.push(("模型用时", format_run_duration(stats.llm_ms)));
             }
@@ -1641,9 +1747,7 @@ fn stat_dialog_panel(kind: StatDialogKind, stats: &crate::chat::SessionStats) ->
                 rows.push(("输出速度（TPS）", format_tps(tps)));
             }
         }
-        StatDialogKind::Usage => {
-            let total = stats.input_tokens.saturating_add(stats.output_tokens);
-            headline = Some(format_tokens_exact(total));
+        DockPopup::Usage => {
             let uncached = stats
                 .input_tokens
                 .saturating_sub(stats.cache_read)
@@ -1664,16 +1768,33 @@ fn stat_dialog_panel(kind: StatDialogKind, stats: &crate::chat::SessionStats) ->
             }
             rows.push(("输出", format_tokens_exact(stats.output_tokens)));
         }
+        DockPopup::Meter => unreachable!(),
     }
-    let mut panel = div()
-        .w(px(300.0))
-        .rounded(px(12.0))
-        .bg(theme::t().menu)
-        .shadow(theme::elevation_prominent())
-        .p(px(16.0))
+    let mut details = div().v_flex().gap(px(6.0));
+    for (dt, dd) in rows {
+        details = details.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .child(div().flex_none().min_w(px(76.0)).text_color(tk.text_3).child(dt))
+                .child(
+                    // dd：二级字、数值等宽、右对齐
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .justify_end()
+                        .child(stat_reading(dd, tk.text_2)),
+                ),
+        );
+    }
+    div()
+        .w_full()
         .text_size(px(12.0))
         .line_height(px(18.0))
-        .text_color(theme::t().text_2)
+        .text_color(tk.text_2)
         .child(
             div()
                 .flex()
@@ -1681,39 +1802,17 @@ fn stat_dialog_panel(kind: StatDialogKind, stats: &crate::chat::SessionStats) ->
                 .justify_between()
                 .gap(px(16.0))
                 .mb(px(8.0))
-                .text_color(theme::t().text)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(Icon::new(icon).size(px(14.0)))
-                        .child(title),
-                )
-                .children(headline.map(|h| div().child(h))),
+                .text_color(tk.text)
+                .font_weight(FontWeight::MEDIUM)
+                .child(div().flex().items_center().gap(px(6.0)).child(icon).child(title))
+                .child(stat_reading(title_value, tk.text)),
         )
-        .child(div().mb(px(10.0)).h(px(0.5)).w_full().bg(theme::t().border_l2));
-    for (dt, dd) in rows {
-        panel = panel.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .py(px(2.0))
-                .child(div().text_color(theme::t().text_3).child(dt))
-                .child(dd),
-        );
-    }
-    div()
-        .absolute()
-        .bottom(px(30.0))
-        .left(px(0.0))
-        .right(px(0.0))
-        .flex()
-        .justify_center()
-        .child(panel.occlude())
+        .child(div().mb(px(10.0)).h(px(0.5)).w_full().bg(tk.border_l2))
+        .child(details)
+        .into_any_element()
 }
 
+/// 紧凑 token 数（web formatTokens：<1k 原样，<1M 一位小数千位，其余百万）。
 fn format_tokens_compact(value: u64) -> String {
     let scaled = |v: f64| if v >= 100.0 { format!("{}", v.round() as u64) } else { format!("{:.1}", (v * 10.0).round() / 10.0) };
     if value < 1_000 {
@@ -1739,8 +1838,6 @@ fn format_tokens_exact(value: u64) -> String {
     out
 }
 
-/// 用时（web formatRunDuration：分秒 `{m}分{ss}秒` / `{s}秒`）。
-
 /// 图片字节反查闭包（vision 请求切片）：attachments 存储按 sha256 id 读对象。
 fn image_fetcher_for(root: std::path::PathBuf) -> std::sync::Arc<dyn Fn(&dsh_llm::ImageAttachmentRef) -> Option<Vec<u8>> + Send + Sync> {
     std::sync::Arc::new(move |ref_: &dsh_llm::ImageAttachmentRef| {
@@ -1750,6 +1847,7 @@ fn image_fetcher_for(root: std::path::PathBuf) -> std::sync::Arc<dyn Fn(&dsh_llm
     })
 }
 
+/// 用时（web formatRunDuration：分秒 `{m}分{ss}秒` / `{s}秒`）。
 fn format_run_duration(ms: u64) -> String {
     let total = ms / 1000;
     let hours = total / 3600;
@@ -2050,10 +2148,9 @@ pub(crate) struct AppView {
     /// composer 命令菜单开合（上游 input.commands：加号 + '/' 前缀触发）
     command_menu: bool,
     /// 命令菜单动作反馈（导出结果等；行内条显示，发送/重开菜单时清）
-    /// composer 统计 pill 的对话框互斥开合（web StatsPills exclusive slot）
-    stat_dialog: Option<StatDialogKind>,
-    /// 上下文占用面板开合（上游 ContextMeter 的 trigger aria-expanded）
-    context_meter_open: bool,
+    /// composer 统计条浮层的互斥槽（统计 pill ×2 与上下文占用面板共用；
+    /// 上游 StatsPills / ContextMeter 同时最多开一个）
+    dock_popup: Option<DockPopup>,
     rename_input: Entity<InputState>,
     input: Entity<TextareaState>,
     /// composer 附件草稿（有序；上游 DraftFileUploads）
@@ -2469,8 +2566,7 @@ impl AppView {
             permission_preset: "workspace-write".into(),
             approval_policy: "ask".into(),
             command_menu: false,
-            stat_dialog: None,
-            context_meter_open: false,
+            dock_popup: None,
             rename_input,
             attachments: Vec::new(),
             attachment_store: Arc::new(dsh_persist::AttachmentStore::new(
@@ -3894,6 +3990,9 @@ impl AppView {
         self.selected_tool = None;
         self.selected_message = None;
         self.command_menu = false;
+        // 统计条浮层随会话收起：浮层挂在 pill 上，换到没有统计的会话再切回
+        // 时官方 Popover 的元素状态是新建的，槽里若还留着「开着」会原地重开
+        self.dock_popup = None;
         self.full_access_confirm = false;
         self.refresh_sidebar(cx);
         cx.notify();
@@ -4736,6 +4835,9 @@ impl AppView {
         self.selected_tool = None;
         self.selected_message = None;
         self.command_menu = false;
+        // 统计条浮层随会话收起：浮层挂在 pill 上，换到没有统计的会话再切回
+        // 时官方 Popover 的元素状态是新建的，槽里若还留着「开着」会原地重开
+        self.dock_popup = None;
         self.full_access_confirm = false;
         // 回放 + 折叠态/列表重置都在 ChatView 内完成（含虚拟列表 reset：
         // 条目整体换血，splice 会保留旧测高，scroll_to_reveal 按陈旧高度
@@ -5454,20 +5556,6 @@ impl AppView {
 
     /// 移除附件卡（跳过排队/中止传输——本地即丢弃草稿；已发布对象由
     /// 后续附件 GC 处理，上游同）
-    /// 统计弹层开合入口：把 UI 事件交给 `dsh_gpui::stat_popup` 状态机，
-    /// 保证「点同一颗关 / 点另一颗换 / 最多一个弹层」与上游一致。
-    fn toggle_stat_popup(&mut self, kind: dsh_gpui::stat_popup::StatPopup) {
-        use dsh_gpui::stat_popup::{stat_popup_next, StatPopup, StatPopupInput};
-        let current = self.stat_dialog.map(|k| match k {
-            StatDialogKind::Gauge => StatPopup::Gauge,
-            StatDialogKind::Usage => StatPopup::Usage,
-        });
-        self.stat_dialog = stat_popup_next(current, StatPopupInput::Toggle(kind)).map(|k| match k {
-            StatPopup::Gauge => StatDialogKind::Gauge,
-            StatPopup::Usage => StatDialogKind::Usage,
-        });
-    }
-
     fn remove_attachment(&mut self, id: &str, cx: &mut Context<Self>) {
         self.attachments.retain(|d| d.id != id);
         if self.attachments.is_empty() {
@@ -9172,11 +9260,22 @@ impl AppView {
         meter::context_occupancy(used, context_window).map(|occupancy| (occupancy, breakdown))
     }
 
+    /// composer 统计条浮层的开合回写（官方 Popover 的 `on_open_change`）：
+    /// 打开谁就把槽换成谁（互斥）；关闭只在自己占着槽时才清——换开另一枚时，
+    /// 旧的那枚晚到的关闭通知不会误伤新开的。
+    fn set_dock_popup(&mut self, popup: DockPopup, open: bool) {
+        if open {
+            self.dock_popup = Some(popup);
+        } else if self.dock_popup == Some(popup) {
+            self.dock_popup = None;
+        }
+    }
+
     fn render_composer_area(&self, this: Entity<AppView>, has_text: bool, width: f32, snap: &ChatSnap, cx: &App) -> Div {
         let card_w = layout::composer_card_width(width);
         let locked = snap.empty && self.current_workspace.is_none();
         let this = this.clone();
-        let mut area = div()
+        let area = div()
             .flex_none()
             .v_flex()
             .bg(theme::t().bg_base)
@@ -9192,14 +9291,16 @@ impl AppView {
             })
             .child(self.composer_card(this.clone(), has_text, card_w, snap.running, locked, snap.slash_query.as_deref(), false, &snap.file_mention_matches, cx));
         // web StatsPills（0.1.5-alpha.1）：输入卡下方两个图标 pill——
-        // 仪表 pill（轮/步 + 输出速度）开「会话统计」对话框，数据 pill
-        // （总 token + 缓存命中）开「Token 用量」对话框；互斥开合（exclusive
+        // 活动 pill（轮/步 + 输出速度）开「会话统计」浮层，用量 pill
+        // （总 token + 缓存命中）开「Token 用量」浮层；互斥开合（exclusive
         // slot）。占位行高恒在（24px）避免首条统计出现时输入卡上移；
         // steps=0 且无 token 时整行只留占位（上游 return null）。
         let stats = snap.stats.clone();
         let has_tokens = stats.input_tokens > 0 || stats.output_tokens > 0;
-        let gauge_open = self.stat_dialog == Some(StatDialogKind::Gauge);
-        let usage_open = self.stat_dialog == Some(StatDialogKind::Usage);
+        // 三类浮层共用一个互斥槽（上游：整条 dock 上同时最多一个弹层），开合、
+        // 定位与收起都归官方 Popover（见 `dock_popover`）。
+        let open = self.dock_popup;
+        let is_open = |p: DockPopup| open == Some(p);
         let mut strip = div()
             .w_full()
             .flex()
@@ -9210,219 +9311,109 @@ impl AppView {
             .pt(px(4.0));
         // 统计 pill 在前（上游 dock 槽里 StatsPills 先注册）、上下文占用表在尾。
         if stats.steps > 0 || has_tokens {
-            let t_gauge = this.clone();
-            let t_usage = this.clone();
             let counts = format!("{} 轮 {} 步", stats.turns, stats.steps);
-            let tps_text = stats.tps.map(format_tps);
             let total = stats.input_tokens.saturating_add(stats.output_tokens);
             let cache_hit = if stats.input_tokens > 0 {
                 Some(((stats.cache_read as f64 / stats.input_tokens as f64) * 100.0) as u64)
             } else {
                 None
             };
-            let total_text = format_tokens_compact(total);
             // 时间 pill：无任何计时数据时保持纯文本读数（不开空对话框）
             let gauge_timed = stats.llm_ms > 0
                 || stats.tool_ms > 0
                 || stats.ttft_avg_ms.is_some()
                 || stats.tps.is_some();
-            // 上游 StatsPills .pill：紧凑控件 R8（--dsw-radius-sm）、
-            // padding 1/8、gap 6、字号 13-1=12、行长 20、数值等宽
-            let gauge_pill = div()
-                .id("stat-pill-gauge")
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .py(px(1.0))
-                .rounded(px(theme::STATS_PILL_RADIUS_PX))
-                .text_size(px(theme::STATS_PILL_FONT_PX))
-                .line_height(px(theme::STATS_PILL_LEADING_PX))
-                .text_color(if gauge_open {
-                    theme::t().text_2
+            // 活动 pill：有步数才出现（上游 ActivityPill 的门槛）
+            if stats.steps > 0 {
+                let gauge_on = is_open(DockPopup::Gauge);
+                let gauge_fg = pill_fg(gauge_on);
+                let gauge_icon = Icon::new(IconName::LayoutDashboard)
+                    .size(px(14.0))
+                    .text_color(gauge_fg);
+                let gauge_counts = stat_reading(counts, gauge_fg);
+                let gauge_tps = stats
+                    .tps
+                    .map(format_tps)
+                    .map(|t| div().ml(px(6.0)).child(stat_reading(t, gauge_fg)));
+                if gauge_timed {
+                    let stats_for = stats.clone();
+                    strip = strip.child(dock_popover(
+                        "stat-pop-gauge",
+                        DockPopup::Gauge,
+                        gauge_on,
+                        &this,
+                        DockPanel::Stat,
+                        dock_pill("stat-pill-gauge", gauge_on, cx)
+                            .child(gauge_icon)
+                            .child(gauge_counts)
+                            .children(gauge_tps),
+                        move |_, _, _| stat_dialog_content(DockPopup::Gauge, &stats_for),
+                    ));
                 } else {
-                    theme::t().text_3
-                })
-                .when(gauge_open, |d| d.bg(theme::t().hover))
-                .when(!gauge_open && gauge_timed, |d| {
-                    d.hover(|s| s.bg(theme::t().hover).text_color(theme::t().text_2))
-                })
-                .child(
-                    Icon::new(IconName::LayoutDashboard)
-                        .size(px(14.0))
-                        .text_color(theme::t().text_3),
-                )
-                .child(stat_reading(counts.clone(), theme::t().text_3))
-                .children(tps_text.clone().map(|t| {
-                    div().ml(px(6.0)).child(stat_reading(t, theme::t().text_3))
-                }))
-                .when(gauge_timed, |d| {
-                    let t = t_gauge.clone();
-                    d.on_click(move |_, _, cx| {
-                        // 开合语义走 stat_popup 状态机（上游 useStatDialog：
-                        // 点同一颗关、点另一颗换，全 dock 至多一个弹层）
-                        t.update(cx, |v, cx| {
-                            v.toggle_stat_popup(dsh_gpui::stat_popup::StatPopup::Gauge);
-                            cx.notify();
-                        });
-                    })
+                    strip = strip.child(
+                        dock_static_pill()
+                            .child(gauge_icon)
+                            .child(gauge_counts)
+                            .children(gauge_tps),
+                    );
+                }
+            }
+            // 用量 pill：有 token 才出现（上游 UsagePill 的门槛）
+            if has_tokens {
+                let usage_on = is_open(DockPopup::Usage);
+                let usage_fg = pill_fg(usage_on);
+                let usage_hit = cache_hit.map(|p| {
+                    div()
+                        .ml(px(6.0))
+                        .child(stat_reading(format!("缓存命中 {p}%"), usage_fg))
                 });
-            let usage_pill = div()
-                .id("stat-pill-usage")
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .py(px(1.0))
-                .rounded(px(theme::STATS_PILL_RADIUS_PX))
-                .text_size(px(theme::STATS_PILL_FONT_PX))
-                .line_height(px(theme::STATS_PILL_LEADING_PX))
-                .text_color(if usage_open {
-                    theme::t().text_2
-                } else {
-                    theme::t().text_3
-                })
-                .when(usage_open, |d| d.bg(theme::t().hover))
-                .when(!usage_open && has_tokens, |d| {
-                    d.hover(|s| s.bg(theme::t().hover).text_color(theme::t().text_2))
-                })
-                .child(
-                    Icon::new(IconName::ChartPie)
-                        .size(px(14.0))
-                        .text_color(theme::t().text_3),
-                )
-                .child(stat_reading(total_text, theme::t().text_3))
-                .children(cache_hit.map(|p| {
-                    div().ml(px(6.0)).child(stat_reading(format!("缓存命中 {p}%"), theme::t().text_3))
-                }))
-                .when(has_tokens, |d| {
-                    let t = t_usage.clone();
-                    d.on_click(move |_, _, cx| {
-                        t.update(cx, |v, cx| {
-                            v.toggle_stat_popup(dsh_gpui::stat_popup::StatPopup::Usage);
-                            cx.notify();
-                        });
-                    })
-                });
-            // 弹层关闭语义（上游 useStatDialog：Escape 关、点面板外关、
-            // 点面板内不关——用户可能要选中数字）。此前只有点同一颗 pill
-            // 才能关，键盘用户与「点空白处」都关不掉。
-            let panel_bounds = std::rc::Rc::new(std::cell::RefCell::new(None::<Bounds<Pixels>>));
-            strip = strip
-                .relative()
-                .child(gauge_pill)
-                .child(usage_pill)
-                .when(gauge_open, |d| {
-                    let pb = panel_bounds.clone();
-                    d.child(
-                        div()
-                            .on_children_prepainted(move |children, _, _| {
-                                *pb.borrow_mut() = children.first().cloned();
-                            })
-                            .child(stat_dialog_panel(StatDialogKind::Gauge, &stats)),
-                    )
-                })
-                .when(usage_open, |d| {
-                    let pb = panel_bounds.clone();
-                    d.child(
-                        div()
-                            .on_children_prepainted(move |children, _, _| {
-                                *pb.borrow_mut() = children.first().cloned();
-                            })
-                            .child(stat_dialog_panel(StatDialogKind::Usage, &stats)),
-                    )
-                });
+                let stats_for = stats.clone();
+                strip = strip.child(dock_popover(
+                    "stat-pop-usage",
+                    DockPopup::Usage,
+                    usage_on,
+                    &this,
+                    DockPanel::Stat,
+                    dock_pill("stat-pill-usage", usage_on, cx)
+                        .child(
+                            gpui::svg()
+                                .path("icons/database.svg")
+                                .size(px(14.0))
+                                .flex_none()
+                                .text_color(usage_fg),
+                        )
+                        .child(stat_reading(format_tokens_compact(total), usage_fg))
+                        .children(usage_hit),
+                    move |_, _, _| stat_dialog_content(DockPopup::Usage, &stats_for),
+                ));
+            }
         }
         // 上下文占用表（上游 ContextMeter）：与统计 pill 同一行，排在末尾；
         // 路由没声明容量时整枚不渲染（上游 return null）。
         if let Some((occupancy, breakdown)) = self.context_pressure() {
-            let meter_open = self.context_meter_open;
-            let t_meter = this.clone();
+            let meter_on = is_open(DockPopup::Meter);
+            let meter_fg = pill_fg(meter_on);
             let reading = format!("{}%", occupancy.percent);
-            // trigger：gap 6、pad 1/8、R8、13/20 tertiary、数值等宽
-            let mut meter = div()
-                .id("context-meter")
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(8.0))
-                .py(px(1.0))
-                .rounded(px(dsh_gpui::ui_metrics::RADIUS_SM_PX))
-                .text_size(px(theme::FONT_TAB))
-                .line_height(px(20.0))
-                .text_color(if meter_open { theme::t().text_2 } else { theme::t().text_3 })
-                .when(meter_open, |d| d.bg(theme::t().hover))
-                .hover(|s| s.bg(theme::t().hover).text_color(theme::t().text_2))
-                .cursor_pointer()
-                .tooltip(tip("上下文已用"))
-                .on_click(move |_, _, cx| {
-                    t_meter.update(cx, |v, cx| {
-                        v.context_meter_open = !v.context_meter_open;
-                        cx.notify();
-                    });
-                })
-                .child(ring_meter(occupancy.percent))
-                .child(stat_reading(reading, theme::t().text_3));
-            if meter_open {
-                meter = meter.child(context_meter_panel(&occupancy, &breakdown));
-            }
-            strip = strip.child(meter);
+            strip = strip.child(dock_popover(
+                "context-meter-pop",
+                DockPopup::Meter,
+                meter_on,
+                &this,
+                DockPanel::Meter,
+                dock_pill("context-meter", meter_on, cx)
+                    .flex_none()
+                    // 上游 Tooltip：上方、200ms；面板开着时不再提示
+                    .when(!meter_on, |b| {
+                        b.tooltip("上下文已用")
+                            .tooltip_placement(Placement::Top)
+                            .tooltip_show_delay(Duration::from_millis(200))
+                    })
+                    .child(ring_meter(occupancy.percent))
+                    .child(stat_reading(reading, meter_fg)),
+                move |_, _, _| context_meter_content(&occupancy, &breakdown),
+            ));
         }
-        area = area.child(strip);
-        // 点外关闭（上游 useStatDialog：面板外 pointerdown 即收）。绑在
-        // composer 区域而不是 strip 上——strip 只有 24px 高，点正文根本
-        // 进不了它的派发路径。composer 之内的点击（含面板本身）不关。
-        let panel_open = gauge_open || usage_open;
-        let t_out = this.clone();
-        let panel_bounds = std::rc::Rc::new(std::cell::RefCell::new(None::<Bounds<Pixels>>));
-        let pb_for_paint = panel_bounds.clone();
-        area = area
-            .child(
-                div().absolute().child(canvas(
-                    |_, _, _| {},
-                    // (paint 回调见下)
-                    // window.on_mouse_event 才是全局监听（不受 hitbox 限制，
-                    // 侧栏搜索的「点外收起」也用它）；capture_any_mouse_down
-                    // 只能收到落在自身 hitbox 内的按下。
-                    move |_, _, window, _| {
-                        if !panel_open {
-                            return;
-                        }
-                        let pb = pb_for_paint.clone();
-                        let t = t_out.clone();
-                        window.on_mouse_event(
-                            move |ev: &gpui::MouseDownEvent, phase, _, cx| {
-                                if phase != gpui::DispatchPhase::Bubble {
-                                    return;
-                                }
-                                let in_panel = pb
-                                    .borrow()
-                                    .as_ref()
-                                    .map(|b| b.contains(&ev.position))
-                                    .unwrap_or(false);
-                                if in_panel {
-                                    return;
-                                }
-                                t.update(cx, |v, cx| {
-                                    if v.stat_dialog.is_some() {
-                                        v.stat_dialog = None;
-                                        cx.notify();
-                                    }
-                                });
-                            },
-                        );
-                    },
-                )),
-            )
-            .when(panel_open, |d| {
-                let pb_record = panel_bounds.clone();
-                d.on_children_prepainted(move |children, _, _| {
-                    // 最后一个子节点是统计行（含面板），取其 bounds 作「面板内」判定
-                    *pb_record.borrow_mut() = children.last().cloned();
-                })
-            });
-        area
+        area.child(strip)
     }
 
     /// 空会话 hero：标题 + 工作区行 + 居中输入卡（HeroShell）。

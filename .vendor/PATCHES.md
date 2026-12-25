@@ -17,6 +17,7 @@
     src/menu/{dropdown_menu,menu_item,popup_menu}.rs
     src/dialog/dialog.rs
     src/tab/tab.rs
+    src/button/button.rs
   gpui-base-1.1.0.patch    # 基线 → vendor 的完整补丁（a/ b/ 相对 crate 根）
   gpui-component-1.1.0.patch
   attic/                    # 旧版本的基线与补丁（0.9.0 / 0.9.1），只作考古
@@ -132,6 +133,13 @@ fuzz 落位必做三项核对（fuzz 3 会把上下文行贴到别的分支上�
   treeitem 语义、滚动条与滚动回弹都是官方的，行内容自画（`main.rs::
   dock_tree_row`），行高 / 内距 / 缩进 / hover 底（主题 `list_hover`）实例
   样式与主题位盖得住，不需要更多补丁。
+- `gpui-component/src/button/button.rs`（2026-12-25，#168 文件页搜索）：
+  `Button::tooltip_max_width(Pixels)`。官方按钮的 tooltip 只收一段文字、不限宽
+  ——文字多长气泡就多长；文件页搜索「为什么没有匹配项」的提示是一整句（开着
+  全部过滤器时四十多个汉字），不限宽会横跨整个窗口。`Tooltip` 自身实现了
+  `Styled`，设 `max_w` 即可让 GPUI 按字符折行，所以补丁只是给按钮加一个透传位
+  （字段 + 构造方法 + 渲染处 `.when_some(.., max_w)`），不动 tooltip 的定位、
+  延迟与动画。经 `main.rs::dock_tree_row` 的信息钮使用。
 
 **B. 本地专用扩展点**（上游无对应接口，长期保留）
 

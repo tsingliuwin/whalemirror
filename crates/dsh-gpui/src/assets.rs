@@ -20,6 +20,14 @@ const LOCAL: &[(&str, &[u8])] = &[
     ("icons/clock.svg", include_bytes!("../assets/icons/clock.svg")),
     // 工作区文件树/预览的重载钮（上游 IconRefreshOutline16 path 实值）
     ("icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
+    // 文件页搜索栏的「显示隐藏项」眼睛、清除钮与「为什么没有匹配项」信息钮
+    //（上游 IconEyeOutlineRegular / IconEyeOffOutlineRegular / IconSearchOutlineRegular /
+    // IconCloseOutlineRegular / IconInfoOutlineRegular artwork）
+    ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
+    ("icons/eye-off.svg", include_bytes!("../assets/icons/eye-off.svg")),
+    ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
+    ("icons/close.svg", include_bytes!("../assets/icons/close.svg")),
+    ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
     ("icons/wrap.svg", include_bytes!("../assets/icons/wrap.svg")),
     ("icons/nowrap.svg", include_bytes!("../assets/icons/nowrap.svg")),
     ("icons/database.svg", include_bytes!("../assets/icons/database.svg")),

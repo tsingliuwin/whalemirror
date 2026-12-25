@@ -52,4 +52,5 @@ gen gpui-component "$COMP_VER" \
   src/menu/popup_menu.rs \
   src/menu/menu_item.rs \
   src/dialog/dialog.rs \
-  src/tab/tab.rs
+  src/tab/tab.rs \
+  src/button/button.rs

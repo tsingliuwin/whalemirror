@@ -160,6 +160,40 @@ pub const FILES_TOOL_RADIUS_PX: f32 = RADIUS_SM_PX;
 pub const FILES_TOOL_GLYPH_PX: f32 = 15.0;
 pub const FILES_STATUS_FONT_PX: f32 = 13.0;
 pub const FILES_STATUS_LEADING_PX: f32 = 20.8;
+// 上游 FilesBody.module.css 搜索栏（`--files-search-bar-height: 42px`）：
+// `.searchBar { height: 42; padding: 8px 8px 4px }`；`.searchField` gap 2、
+// padding 0 2px、bg layer-1、0.5px l4 描边（聚焦时 business-primary）、R-md；
+// `.searchTool` 24×24、字形 14；`.searchInput` padding 0 4px、占位符 dimmed。
+// 结果状态行 `.searchStatus`：gap 6、min-height 18、padding 2px 18px 0、
+// 三级字 12px；查询为空时不占高；进行中一行里是 `StateDot size=12` 的转圈。
+// 结果区说明行（`.note`：padding 3px 10px）：`.emptyNote` gap 2 + `.infoButton`
+// 20×20、11px 字形、提示 maxWidth 300、延迟 300ms；失败态 `.searchFailure`
+// gap 6、底部 6，「重试」`.searchRetry` 左距 10。
+pub const FILES_SEARCH_BAR_H_PX: f32 = 42.0;
+pub const FILES_SEARCH_BAR_PAD_TOP_PX: f32 = 8.0;
+pub const FILES_SEARCH_BAR_PAD_BOTTOM_PX: f32 = 4.0;
+pub const FILES_SEARCH_BAR_PAD_X_PX: f32 = 8.0;
+pub const FILES_SEARCH_FIELD_GAP_PX: f32 = 2.0;
+pub const FILES_SEARCH_FIELD_PAD_X_PX: f32 = 2.0;
+pub const FILES_SEARCH_FIELD_BORDER_PX: f32 = 0.5;
+pub const FILES_SEARCH_FIELD_RADIUS_PX: f32 = RADIUS_MD_PX;
+pub const FILES_SEARCH_TOOL_SIZE_PX: f32 = 24.0;
+pub const FILES_SEARCH_TOOL_GLYPH_PX: f32 = 14.0;
+pub const FILES_SEARCH_INPUT_PAD_X_PX: f32 = 4.0;
+pub const FILES_SEARCH_STATUS_GAP_PX: f32 = 6.0;
+pub const FILES_SEARCH_STATUS_MIN_H_PX: f32 = 18.0;
+pub const FILES_SEARCH_STATUS_PAD_TOP_PX: f32 = 2.0;
+pub const FILES_SEARCH_STATUS_PAD_X_PX: f32 = 18.0;
+pub const FILES_SEARCH_STATUS_FONT_PX: f32 = 12.0;
+pub const FILES_SEARCH_SPINNER_PX: f32 = 12.0;
+pub const FILES_SEARCH_EMPTY_GAP_PX: f32 = 2.0;
+pub const FILES_SEARCH_INFO_BTN_PX: f32 = 20.0;
+pub const FILES_SEARCH_INFO_GLYPH_PX: f32 = 11.0;
+pub const FILES_SEARCH_INFO_TIP_MAX_W_PX: f32 = 300.0;
+pub const FILES_SEARCH_INFO_TIP_DELAY_MS: u64 = 300;
+pub const FILES_SEARCH_FAILURE_GAP_PX: f32 = 6.0;
+pub const FILES_SEARCH_FAILURE_PAD_BOTTOM_PX: f32 = 6.0;
+pub const FILES_SEARCH_RETRY_MARGIN_L_PX: f32 = 10.0;
 
 // ---- 设置导航激活项填充（上游 design-platform.css 的色彩 token）----
 //
@@ -858,6 +892,39 @@ mod tests {
         // noWorkspace 状态行：13px / 1.6
         assert_eq!(FILES_STATUS_FONT_PX, 13.0);
         assert_eq!(FILES_STATUS_LEADING_PX, 20.8);
+    }
+
+    #[test]
+    fn files_search_bar_matches_upstream() {
+        // .searchBar：42 高，内距 8 / 8 / 4
+        assert_eq!(FILES_SEARCH_BAR_H_PX, 42.0);
+        assert_eq!(FILES_SEARCH_BAR_PAD_TOP_PX, 8.0);
+        assert_eq!(FILES_SEARCH_BAR_PAD_BOTTOM_PX, 4.0);
+        assert_eq!(FILES_SEARCH_BAR_PAD_X_PX, 8.0);
+        // .searchField：gap 2、内距 0 2、R-md；.searchTool 24×24、字形 14
+        assert_eq!(FILES_SEARCH_FIELD_GAP_PX, 2.0);
+        assert_eq!(FILES_SEARCH_FIELD_PAD_X_PX, 2.0);
+        assert_eq!(FILES_SEARCH_FIELD_RADIUS_PX, RADIUS_MD_PX);
+        assert_eq!(FILES_SEARCH_TOOL_SIZE_PX, 24.0);
+        assert_eq!(FILES_SEARCH_TOOL_GLYPH_PX, 14.0);
+        // .searchStatus：gap 6、min-height 18、padding 2px 18px 0、12px 字、12px 转圈
+        assert_eq!(FILES_SEARCH_STATUS_GAP_PX, 6.0);
+        assert_eq!(FILES_SEARCH_STATUS_MIN_H_PX, 18.0);
+        assert_eq!(FILES_SEARCH_STATUS_PAD_TOP_PX, 2.0);
+        assert_eq!(FILES_SEARCH_STATUS_PAD_X_PX, 18.0);
+        assert_eq!(FILES_SEARCH_STATUS_FONT_PX, 12.0);
+        assert_eq!(FILES_SEARCH_SPINNER_PX, 12.0);
+        // .searchField 描边 0.5px；.emptyNote gap 2、.infoButton 20×20 / 11px 字形
+        assert_eq!(FILES_SEARCH_FIELD_BORDER_PX, 0.5);
+        assert_eq!(FILES_SEARCH_EMPTY_GAP_PX, 2.0);
+        assert_eq!(FILES_SEARCH_INFO_BTN_PX, 20.0);
+        assert_eq!(FILES_SEARCH_INFO_GLYPH_PX, 11.0);
+        assert_eq!(FILES_SEARCH_INFO_TIP_MAX_W_PX, 300.0);
+        assert_eq!(FILES_SEARCH_INFO_TIP_DELAY_MS, 300);
+        // .searchFailure gap 6、底部 6；.searchRetry 左距 10
+        assert_eq!(FILES_SEARCH_FAILURE_GAP_PX, 6.0);
+        assert_eq!(FILES_SEARCH_FAILURE_PAD_BOTTOM_PX, 6.0);
+        assert_eq!(FILES_SEARCH_RETRY_MARGIN_L_PX, 10.0);
     }
 
     #[test]

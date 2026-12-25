@@ -1368,6 +1368,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "ignore",
  "jiff 0.2.42",
  "resvg 0.45.1",
  "rfd",

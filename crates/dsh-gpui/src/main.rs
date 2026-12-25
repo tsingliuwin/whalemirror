@@ -2060,9 +2060,49 @@ pub(crate) struct DockState {
     /// `expanded`。虚拟列表、键盘（方向键 / Enter）、tree / treeitem 语义、
     /// 滚动条都是官方的，行内容自画。
     pub tree: Entity<gpui_base::TreeState>,
+    /// 官方树状态之外，搜索结果树另有一个官方 `TreeState`（上游：搜索结果有
+    /// 自己的展开状态与滚动偏移，清空查询后目录树按原样重绘）。
+    pub result_tree: Entity<gpui_base::TreeState>,
     /// 层级模型变过、尚未喂给 `tree`（多数变更点拿不到 cx，统一由 render
     /// 开头收敛，见 `dock_sync_tree`）。
     pub tree_dirty: bool,
+    /// 文件页搜索（#168 第一片，上游 ui-sidebar-files Search）：搜索栏开合
+    /// （不持久化；再按搜索钮只收起栏，查询与结果保留）、隐藏项眼睛（默认
+    /// 关闭：`.` 开头的条目不画也不参与搜索）、查询文本，以及查询非空期间的
+    /// 一次搜索 `DockSearch`。索引是后台线程上一次遍历的快照（`search_index`），
+    /// 重载 / 眼睛切换 / 换根后作废重建——遍历同步跑会卡住界面（实测大工作区
+    /// 超过 1s），所以带代际与取消信号：作废即中止在跑的遍历，落地的旧结果丢弃。
+    pub search_open: bool,
+    pub show_hidden: bool,
+    pub search_focused: bool,
+    pub search_input: Option<Entity<InputState>>,
+    /// 搜索框的文本（照原样；清除钮据此出没）与去掉首尾空白的查询（空白 =
+    /// 没有搜索）
+    pub search_text: String,
+    pub search_query: String,
+    pub search_index: Option<dsh_gpui::files_search::FileSearchIndex>,
+    /// 索引代际：每次作废 +1；后台遍历带出发时的代际，落地时不等即丢弃
+    pub search_gen: u64,
+    /// 在跑的遍历的取消信号（同一时间只跑一次遍历）
+    pub search_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub search: Option<DockSearch>,
+}
+
+/// 一次搜索已结束的答案：匹配项，或跑不起来的原因。
+pub(crate) enum DockSearchAnswer {
+    Found(dsh_gpui::files_search::FileSearch),
+    Failed((dsh_gpui::FilesErrorKind, String)),
+}
+
+/// 查询非空期间的一次搜索（上游 `FilesSearchState`）。`pending` 时上一次的
+/// 结果保持显示，直到新答案替换它；失败不与转圈并存。结果树的目录有自己的
+/// 收起集（`collapsed`；新结果从全展开开始），目录树的展开集不受影响。
+/// `filters` 是这次搜索用的过滤器，空结果时信息钮据此说明略去了什么。
+pub(crate) struct DockSearch {
+    pub pending: bool,
+    pub result: Option<DockSearchAnswer>,
+    pub collapsed: HashSet<String>,
+    pub filters: dsh_gpui::files_search::SearchFilters,
 }
 
 /// 文件树行 id → （种类, 路径）。种类是 id 的首个字符：`d` 目录 / `f` 文件 /
@@ -2083,6 +2123,104 @@ fn dock_row_path(id: &str) -> &str {
     dock_row_id(id).1
 }
 
+/// 搜索结果的前缀树节点：一段路径名；`file` 表示它是匹配文件（叶子）。
+struct SearchNode {
+    name: String,
+    file: bool,
+    children: Vec<SearchNode>,
+}
+
+/// 匹配文件的相对路径 → 前缀树（目录由文件路径推导）。
+fn search_trie(matches: &[dsh_gpui::files_search::SearchMatch]) -> SearchNode {
+    let mut root = SearchNode { name: String::new(), file: false, children: Vec::new() };
+    for m in matches {
+        let mut node = &mut root;
+        let segs: Vec<&str> = m.path.split('/').collect();
+        for (i, seg) in segs.iter().enumerate() {
+            let last = i + 1 == segs.len();
+            let at = match node.children.iter().position(|c| c.name == *seg) {
+                Some(i) => i,
+                None => {
+                    node.children.push(SearchNode { name: (*seg).to_string(), file: false, children: Vec::new() });
+                    node.children.len() - 1
+                }
+            };
+            node = &mut node.children[at];
+            if last {
+                node.file = true;
+            }
+        }
+    }
+    root
+}
+
+/// 前缀树 → 官方条目：每一级目录都保留，目录在前、同组自然序；目录默认
+/// 展开，`collapsed` 里的是读者收起的（结果树自己的展开状态）。`parent` 是
+/// `node` 的绝对路径。
+fn push_search_nodes(
+    node: &SearchNode,
+    parent: &str,
+    collapsed: &HashSet<String>,
+    out: &mut Vec<gpui_base::TreeItem>,
+) {
+    let mut children: Vec<&SearchNode> = node.children.iter().collect();
+    children.sort_by(|a, b| {
+        a.file
+            .cmp(&b.file)
+            .then_with(|| dsh_gpui::natural_cmp(&a.name, &b.name))
+    });
+    for child in children {
+        let path = child_path(parent, &child.name);
+        let item = if child.file && child.children.is_empty() {
+            gpui_base::TreeItem::new(format!("f:{path}"), child.name.clone())
+        } else {
+            let mut items = Vec::new();
+            push_search_nodes(child, &path, collapsed, &mut items);
+            gpui_base::TreeItem::new(format!("d:{path}"), child.name.clone())
+                .folder(true)
+                .expanded(!collapsed.contains(&path))
+                .children(items)
+        };
+        out.push(item);
+    }
+}
+
+/// 文件名元素。有搜索查询时给名字里命中的片段上色（上游 `Name` /
+/// `matchRanges`：整段查询不分大小写逐处命中，`.match` 取
+/// `state-business-primary`），此时不做省略号（多段文本无法整体出省略号）。
+fn dock_row_name(label: &str, query: &SharedString, accent: gpui::Rgba) -> Div {
+    let ranges = if query.is_empty() {
+        Vec::new()
+    } else {
+        dsh_gpui::files_search::match_ranges(label, query)
+    };
+    if ranges.is_empty() {
+        return div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(label.to_string());
+    }
+    let chars: Vec<char> = label.chars().collect();
+    let plain = |text: String| div().child(text).into_any_element();
+    let hit = |text: String| div().text_color(accent).child(text).into_any_element();
+    let mut spans: Vec<AnyElement> = Vec::new();
+    let mut at = 0usize;
+    for (start, end) in ranges {
+        if start > at {
+            spans.push(plain(chars[at..start].iter().collect()));
+        }
+        spans.push(hit(chars[start..end].iter().collect()));
+        at = end;
+    }
+    if at < chars.len() {
+        spans.push(plain(chars[at..].iter().collect()));
+    }
+    div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().flex().children(spans)
+}
+
 /// 官方文件树的一行（#152）。几何照上游 FileTree.module.css：`.action`
 /// padding 5px 10px、gap 6、R-md、面板正文 13/1.5；嵌套层每层缩进
 /// `calc(16px + 6px)` = 22（2026-11-04 起，此前本仓钉的 18 已过期）；note 行
@@ -2095,32 +2233,89 @@ fn dock_tree_row(
     entry: &gpui_base::TreeEntry,
     selected: bool,
     this: &Entity<AppView>,
+    query: &SharedString,
+    hint: &Option<SharedString>,
 ) -> gpui_component::list::ListItem {
     use dsh_gpui::ui_metrics as fm;
+    use gpui_component::{Size, Sizable as _};
     let (kind, path) = dock_row_id(&entry.item().id);
     let label = entry.item().label.clone();
     let nest = px(entry.depth() as f32 * fm::FILE_TREE_INDENT_PX);
     let tk = theme::t();
     if kind == 'n' {
-        return gpui_component::list::ListItem::new(ix)
+        // 提示行（上游 `.note`：padding 3px 10px、12px 三级字）。搜索结果里的
+        // 「没有匹配项」旁边有信息钮（`.emptyNote` gap 2；`.infoButton` 20×20、
+        // 11px 字形、上下负外距 2 保住行高），提示说明哪些过滤器略去了条目
+        let variant = entry
+            .item()
+            .id
+            .as_str()
+            .strip_prefix("n:")
+            .and_then(|rest| rest.split(':').next());
+        let note = gpui_component::list::ListItem::new(ix)
             .ml(nest)
             .pl(px(fm::FILE_TREE_ROW_PAD_X_PX))
             .pr(px(fm::FILE_TREE_ROW_PAD_X_PX))
             .py(px(fm::FILE_TREE_NOTE_PAD_Y_PX))
+            .text_size(px(fm::FILE_TREE_NOTE_FONT_PX))
+            .line_height(px(fm::FILE_TREE_NOTE_LEADING_PX))
+            .text_color(tk.text_3);
+        let text = kit::label(label, fm::FILE_TREE_NOTE_FONT_PX, fm::FILE_TREE_NOTE_LEADING_PX);
+        if variant != Some("empty") {
+            return note.child(text);
+        }
+        let info = hint.as_ref().map(|hint| {
+            Button::new("dock-search-hint")
+                .ghost()
+                .size(px(fm::FILES_SEARCH_INFO_BTN_PX))
+                .flex_none()
+                .p_0()
+                .my(px(-2.0))
+                .tooltip(hint.clone())
+                .tooltip_placement(Placement::Bottom)
+                .tooltip_show_delay(Duration::from_millis(fm::FILES_SEARCH_INFO_TIP_DELAY_MS))
+                .tooltip_max_width(px(fm::FILES_SEARCH_INFO_TIP_MAX_W_PX))
+                .child(
+                    Icon::default()
+                        .path("icons/info.svg")
+                        .size(px(fm::FILES_SEARCH_INFO_GLYPH_PX))
+                        .text_color(tk.caption),
+                )
+        });
+        return note.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(fm::FILES_SEARCH_EMPTY_GAP_PX))
+                .child(text)
+                .children(info),
+        );
+    }
+    if kind == 'a' {
+        // 结果区的动作行：「重试」（上游 `SearchFailure`——说明行下方 gap 6、
+        // 在 note 的内距上再左移 10 的 outline sm 按钮）。行可选，光标在行上
+        // 回车即触发（vendor 补的 `Activated`）
+        let t_retry = this.clone();
+        return gpui_component::list::ListItem::new(ix)
+            .ml(nest)
+            .pl(px(fm::FILE_TREE_ROW_PAD_X_PX + fm::FILES_SEARCH_RETRY_MARGIN_L_PX))
+            .pr(px(fm::FILE_TREE_ROW_PAD_X_PX))
+            .pt(px(fm::FILES_SEARCH_FAILURE_GAP_PX))
+            .pb(px(fm::FILES_SEARCH_FAILURE_PAD_BOTTOM_PX))
+            .when(selected, |row| row.bg(tk.active))
             .child(
-                kit::label(label, fm::FILE_TREE_NOTE_FONT_PX, fm::FILE_TREE_NOTE_LEADING_PX)
-                    .text_color(tk.text_3),
+                Button::new("dock-search-retry")
+                    .outline()
+                    .with_size(Size::Small)
+                    .label("重试")
+                    .on_click(move |_, _, cx| {
+                        t_retry.update(cx, |v, cx| v.dock_search_retry(cx));
+                    }),
             );
     }
     let file_icon =
         (kind == 'f').then(|| crate::widgets::file_kind_icon(crate::chat::classify_file_type(&label), 16.0));
-    let name = div()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .child(label);
+    let name = dock_row_name(&label, query, tk.accent);
     let mut row = gpui_component::list::ListItem::new(ix)
         .ml(nest)
         .pl(px(fm::FILE_TREE_ROW_PAD_X_PX))
@@ -2854,7 +3049,18 @@ impl AppView {
                 levels: HashMap::new(),
                 expanded: HashSet::new(),
                 tree: dock_tree,
+                result_tree: cx.new(|cx| gpui_base::TreeState::new(cx)),
                 tree_dirty: false,
+                search_open: false,
+                show_hidden: false,
+                search_focused: false,
+                search_input: None,
+                search_text: String::new(),
+                search_query: String::new(),
+                search_index: None,
+                search_gen: 0,
+                search_cancel: None,
+                search: None,
             },
             dock_scroll: ScrollHandle::new(),
             selected_message: None,
@@ -2876,9 +3082,14 @@ impl AppView {
         view.refresh_sidebar(cx);
         // 官方文件树的展开/收起与键盘激活（Enter 在文件行上）：业务状态仍是
         // 唯一事实源——展开集回写 `dock.expanded`，首次展开补载该层；文件行的
-        // 激活走与点击同一个 open 路径。
+        // 激活走与点击同一个 open 路径。结果树（#168）是另一个官方 `TreeState`：
+        // 目录的展开/收起回写它自己的收起集。
         cx.subscribe(&view.dock.tree, |v, _, event: &gpui_base::TreeEvent, cx| {
-            v.dock_tree_event(event, cx)
+            v.dock_tree_event(event, false, cx)
+        })
+        .detach();
+        cx.subscribe(&view.dock.result_tree, |v, _, event: &gpui_base::TreeEvent, cx| {
+            v.dock_tree_event(event, true, cx)
         })
         .detach();
         view
@@ -2911,7 +3122,7 @@ impl AppView {
         });
         // dock 树根跟随视图会话（会话切换时整树重置/重载）
         if self.dock.open {
-            self.dock_sync_root();
+            self.dock_sync_root(cx);
             cx.notify();
         }
     }
@@ -3529,13 +3740,13 @@ impl AppView {
             if self.dock.active >= self.dock.tabs.len() {
                 self.dock.active = 0;
             }
-            self.dock_sync_root();
+            self.dock_sync_root(cx);
         }
         cx.notify();
     }
 
     /// 树根跟随视图会话工作区；根变化整树重置（键是绝对路径）。
-    fn dock_sync_root(&mut self) {
+    fn dock_sync_root(&mut self, cx: &mut Context<Self>) {
         let root = self
             .sessions
             .iter()
@@ -3546,8 +3757,10 @@ impl AppView {
         if changed {
             self.dock.levels.clear();
             self.dock.expanded.clear();
-            // 树要整体重喂（根清空时也得把条目清掉，不能等 dock 打开）
+            // 树要整体重喂（根清空时也得把条目清掉，不能等 dock 打开）；
+            // 换了工作区，搜索按新根重来
             self.dock.tree_dirty = true;
+            self.dock_search_invalidate(cx);
         }
         if self.dock.open {
             self.dock_open_root();
@@ -3803,44 +4016,314 @@ impl AppView {
     /// in-flight 代际），载完置脏、下一帧整体重喂——已载入的层在重建条目时
     /// 就带着子行，官方自己的重排立即生效，不必重喂。`Activated` 是 vendor
     /// 补的叶子行键盘激活（光标在文件行上按 Enter）：与点击行同一个打开路径。
-    fn dock_tree_event(&mut self, event: &gpui_base::TreeEvent, cx: &mut Context<Self>) {
+    fn dock_tree_event(&mut self, event: &gpui_base::TreeEvent, result: bool, cx: &mut Context<Self>) {
         match event {
-            gpui_base::TreeEvent::Expanded(id) => {
+            gpui_base::TreeEvent::Expanded(id) | gpui_base::TreeEvent::Collapsed(id) => {
                 let path = dock_row_path(id).to_string();
-                self.dock.expanded.insert(path.clone());
-                if !self.dock.levels.contains_key(&path) {
-                    self.dock_load(&path);
-                    cx.notify();
+                if result {
+                    // 结果树：目录的收起集只在该树重建条目时用（新答案、重载）；
+                    // 官方状态机自己的重排立即生效，不必重喂
+                    if let Some(search) = self.dock.search.as_mut() {
+                        if matches!(event, gpui_base::TreeEvent::Expanded(_)) {
+                            search.collapsed.remove(&path);
+                        } else {
+                            search.collapsed.insert(path);
+                        }
+                    }
+                    return;
                 }
-            }
-            gpui_base::TreeEvent::Collapsed(id) => {
-                self.dock.expanded.remove(dock_row_path(id));
+                if matches!(event, gpui_base::TreeEvent::Expanded(_)) {
+                    self.dock.expanded.insert(path.clone());
+                    if !self.dock.levels.contains_key(&path) {
+                        self.dock_load(&path);
+                        cx.notify();
+                    }
+                } else {
+                    self.dock.expanded.remove(&path);
+                }
             }
             gpui_base::TreeEvent::Activated(id) => {
                 let (kind, path) = dock_row_id(id);
-                if kind == 'f' {
-                    self.open_file_preview(path.to_string(), cx);
-                    self.refocus_input = true;
+                match kind {
+                    'f' => {
+                        self.open_file_preview(path.to_string(), cx);
+                        self.refocus_input = true;
+                    }
+                    // 结果区里的动作行：「重试」
+                    'a' if path == "retry" => self.dock_search_retry(cx),
+                    _ => {}
                 }
             }
         }
     }
 
+    /// 文件页搜索的一组入口（上游 ui-sidebar-files Search）：搜索钮开合搜索栏
+    /// （首次打开建输入框并聚焦；再按只收起栏，查询与结果保留，焦点交还
+    /// composer）、眼睛切换隐藏项、清除钮清空查询；搜索框里的 Escape 由官方
+    /// `clean_on_escape` 清空（有文字才吃掉这一下，没文字照常上抛）。输入框的
+    /// 变更 / 焦点事件经订阅回到这里。
+    fn dock_toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock.search_open = !self.dock.search_open;
+        if self.dock.search_open {
+            if self.dock.search_input.is_none() {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("搜索文件").clean_on_escape()
+                });
+                cx.subscribe(&input, |v, _, event, cx| v.dock_search_input_event(event, cx))
+                    .detach();
+                self.dock.search_input = Some(input);
+            }
+            if let Some(input) = &self.dock.search_input {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            }
+        } else {
+            self.refocus_input = true;
+        }
+        cx.notify();
+    }
+
+    fn dock_search_input_event(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Change => self.dock_search_run(cx),
+            // 搜索框聚焦时外框描边换成 business-primary（web :focus-within）
+            InputEvent::Focus => {
+                self.dock.search_focused = true;
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                self.dock.search_focused = false;
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {}
+        }
+    }
+
+    /// 查询变化（输入、清除钮、Escape 清空都经这里）：空白 = 没有搜索，树体
+    /// 回到目录树（它自己的展开、滚动、光标都没动过）。否则索引就绪就当场
+    /// 出结果（过滤只是内存上的事）；索引没好就挂起，等后台遍历——期间上一次
+    /// 的结果保持显示，已显示的失败清掉（不与转圈并存）。
+    fn dock_search_run(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .dock
+            .search_input
+            .as_ref()
+            .map(|input| input.read_with(cx, |state, _| state.value().to_string()))
+            .unwrap_or_default();
+        let query = text.trim().to_string();
+        let unchanged = query == self.dock.search_query;
+        self.dock.search_text = text;
+        self.dock.search_query = query;
+        if unchanged {
+            // 去掉首尾空白后查询没变（比如只在末尾多打了一个空格）就不重搜：
+            // 重搜算新结果，会清掉结果树的收起集并滚回顶部。上游这时会再搜
+            // 一次，结果相同
+            return;
+        }
+        self.dock_search_resolve(cx);
+        cx.notify();
+    }
+
+    /// 按当前查询与索引状态推进这次搜索：空白 = 没有搜索；索引就绪就当场出
+    /// 结果；索引没好就挂起（`dock_search_build`），后台遍历落地后经
+    /// `dock_search_indexed` 再回到这里。
+    fn dock_search_resolve(&mut self, cx: &mut Context<Self>) {
+        if self.dock.search_query.is_empty() {
+            self.dock.search = None;
+            self.dock.tree_dirty = true;
+            return;
+        }
+        let filters = self.dock_search_filters();
+        let answer = self.dock.search_index.as_ref().map(|index| {
+            DockSearchAnswer::Found(
+                dsh_gpui::files_search::search_index(index, &self.dock.search_query)
+                    .unwrap_or_else(|| dsh_gpui::files_search::FileSearch {
+                        matches: Vec::new(),
+                        truncated: false,
+                        incomplete: index.incomplete,
+                    }),
+            )
+        });
+        match answer {
+            Some(answer) => self.dock_search_settled(answer, cx),
+            None => {
+                let search = self.dock.search.get_or_insert_with(|| DockSearch {
+                    pending: true,
+                    result: None,
+                    collapsed: HashSet::new(),
+                    filters,
+                });
+                search.pending = true;
+                search.filters = filters;
+                if matches!(search.result, Some(DockSearchAnswer::Failed(_))) {
+                    search.result = None;
+                }
+                self.dock.tree_dirty = true;
+                // 失败后再输入 = 重跑（上游：新查询起新搜索）
+                self.dock_search_build(cx);
+            }
+        }
+    }
+
+    /// 这次搜索用的过滤器（空结果的信息钮据此说明）。排除规则表恒启用、
+    /// 遵循忽略文件恒开——搜索设置面板另案（backlog #168）。
+    fn dock_search_filters(&self) -> dsh_gpui::files_search::SearchFilters {
+        dsh_gpui::files_search::SearchFilters {
+            hidden_left_out: !self.dock.show_hidden,
+            excluded: true,
+            ignored: true,
+        }
+    }
+
+    /// 一次搜索结束：记下答案、结束挂起；结果树从顶部开始、不带旧光标。
+    fn dock_search_settled(&mut self, answer: DockSearchAnswer, cx: &mut Context<Self>) {
+        let filters = self.dock_search_filters();
+        let search = self.dock.search.get_or_insert_with(|| DockSearch {
+            pending: false,
+            result: None,
+            collapsed: HashSet::new(),
+            filters,
+        });
+        search.pending = false;
+        search.collapsed.clear();
+        search.result = Some(answer);
+        self.dock.tree_dirty = true;
+        self.dock.result_tree.update(cx, |t, cx| {
+            t.set_selected_index(None, cx);
+            t.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        });
+    }
+
+    /// 眼睛：隐藏项（`.` 开头）显示与否。目录树与搜索同时受影响；索引按新
+    /// 开关重建后重搜。
+    fn dock_toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        self.dock.show_hidden = !self.dock.show_hidden;
+        self.dock.tree_dirty = true;
+        self.dock_search_invalidate(cx);
+        cx.notify();
+    }
+
+    /// 清除钮：清空查询、焦点留在搜索框，树体回到目录树。官方 `set_value`
+    /// 不发 `Change`（程序设值不算用户输入），所以这里自己走一遍查询变化。
+    fn dock_search_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.dock.search_input {
+            input.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.focus(window, cx);
+            });
+        }
+        self.dock_search_run(cx);
+    }
+
+    /// 结果区「重试」：作废索引重搜。
+    fn dock_search_retry(&mut self, cx: &mut Context<Self>) {
+        self.dock_search_invalidate(cx);
+        cx.notify();
+    }
+
+    /// 作废索引并重搜（眼睛切换 / 重新读取 / 换根）。在跑的遍历被中止——
+    /// 上游：新的查询或偏好变化会中止正在运行的搜索，并在其答复到达时丢弃。
+    /// 查询为空时只作废，不遍历。
+    fn dock_search_invalidate(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.dock.search_cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.dock.search_index = None;
+        self.dock.search_gen += 1;
+        if self.dock.search_query.is_empty() {
+            return;
+        }
+        let filters = self.dock_search_filters();
+        let search = self.dock.search.get_or_insert_with(|| DockSearch {
+            pending: true,
+            result: None,
+            collapsed: HashSet::new(),
+            filters,
+        });
+        search.pending = true;
+        search.filters = filters;
+        if matches!(search.result, Some(DockSearchAnswer::Failed(_))) {
+            search.result = None;
+        }
+        self.dock.tree_dirty = true;
+        self.dock_search_build(cx);
+    }
+
+    /// 起一次后台遍历（同一时间只跑一次）。遍历是纯文件系统工作，放 std
+    /// 线程；结果经 oneshot 回到前台 executor（不碰 tokio 上下文——那个只在
+    /// 主线程有效）。带出发时的代际，落地时对不上即丢弃。
+    fn dock_search_build(&mut self, cx: &mut Context<Self>) {
+        if self.dock.search_cancel.is_some() {
+            return;
+        }
+        let Some(root) = self.dock.root.clone() else { return };
+        let generation = self.dock.search_gen;
+        let show_hidden = self.dock.show_hidden;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.dock.search_cancel = Some(cancel.clone());
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let out = dsh_gpui::files_search::index_workspace_files(&root, show_hidden, true, &|| {
+                    cancel.load(std::sync::atomic::Ordering::Relaxed)
+                });
+                let _ = tx.send(out);
+            });
+            let outcome = rx.await.ok();
+            let _ = this.update(cx, |v, cx| v.dock_search_indexed(generation, outcome, cx));
+        })
+        .detach();
+    }
+
+    /// 后台遍历落地：代际对不上说明期间作废过，丢弃；对得上就收下索引，
+    /// 按当前查询出结果（查询已清空则只留索引）。
+    fn dock_search_indexed(
+        &mut self,
+        generation: u64,
+        outcome: Option<Result<dsh_gpui::files_search::FileSearchIndex, (dsh_gpui::FilesErrorKind, String)>>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.dock.search_gen {
+            return;
+        }
+        self.dock.search_cancel = None;
+        let outcome = outcome.unwrap_or_else(|| {
+            Err((dsh_gpui::FilesErrorKind::Unavailable, "遍历工作区的线程意外结束。".into()))
+        });
+        if self.dock.search_query.is_empty() {
+            if let Ok(index) = outcome {
+                self.dock.search_index = Some(index);
+            }
+            return;
+        }
+        match outcome {
+            Ok(index) => {
+                self.dock.search_index = Some(index);
+                self.dock_search_resolve(cx);
+            }
+            Err(reason) => self.dock_search_settled(DockSearchAnswer::Failed(reason), cx),
+        }
+        cx.notify();
+    }
+
     /// 层级模型 → 官方条目树并整体换入。官方 `set_items` 会清掉选中，
     /// 按原光标行的 id 放回。行 id 带种类前缀（`d:` 目录 / `f:` 文件 /
-    /// `o:` 既非文件也非目录 / `n:<note>:` 提示行），前缀后是绝对路径；
-    /// Windows 盘符里的 `:` 在前缀之后，按首个 `:` 切分即可。
+    /// `o:` 既非文件也非目录 / `n:<note>:` 提示行 / `a:<action>:` 动作行），
+    /// 前缀后是绝对路径；Windows 盘符里的 `:` 在前缀之后，按首个 `:` 切分即可。
+    /// 查询非空时树体是结果树（喂给独立的 `result_tree`），其余时候是目录树。
     fn dock_sync_tree(&mut self, cx: &mut Context<Self>) {
         self.dock.tree_dirty = false;
-        let cursor = self
-            .dock
-            .tree
-            .read_with(cx, |t, _| t.selected_item().map(|i| i.id.clone()));
+        let searching = self.dock.search.is_some();
         let mut items = Vec::new();
-        if let Some(root) = self.dock.root.clone() {
+        if searching {
+            if let Some(search) = self.dock.search.as_ref() {
+                self.dock_search_items(search, &mut items);
+            }
+        } else if let Some(root) = self.dock.root.clone() {
             self.dock_tree_items(&root, &mut items);
         }
-        self.dock.tree.update(cx, |t, cx| {
+        let state = if searching { &self.dock.result_tree } else { &self.dock.tree };
+        let cursor = state.read_with(cx, |t, _| t.selected_item().map(|i| i.id.clone()));
+        state.update(cx, |t, cx| {
             t.set_items(items, cx);
             if let Some(id) = cursor {
                 if let Some(ix) = t.index_of(&id) {
@@ -3866,11 +4349,22 @@ impl AppView {
                 return;
             }
         };
-        // 上游 FileTree `.note`：padding 3px 10px、12px 字
-        if level.entries.is_empty() {
-            out.push(note("empty", "空目录".to_string()));
+        // 上游 FileTree `.note`：padding 3px 10px、12px 字。眼睛关闭时
+        // `.` 开头的条目不画；整层只剩隐藏项时用「隐藏项未显示」代替空目录行
+        let hidden_shown = self.dock.show_hidden;
+        let entries: Vec<dsh_gpui::DirEntry> = order_entries(&level.entries)
+            .into_iter()
+            .filter(|e| hidden_shown || !dsh_gpui::files_search::is_hidden_entry(&e.name))
+            .collect();
+        if entries.is_empty() {
+            let (variant, text) = if level.entries.is_empty() {
+                ("empty", "空目录".to_string())
+            } else {
+                ("hidden", "隐藏项未显示".to_string())
+            };
+            out.push(note(variant, text));
         }
-        for e in order_entries(&level.entries) {
+        for e in entries {
             let path = child_path(parent, &e.name);
             let item = match e.kind {
                 dsh_gpui::DirEntryKind::Directory => {
@@ -3895,9 +4389,50 @@ impl AppView {
         }
     }
 
+    /// 搜索答案 → 结果树的条目（上游 `NavigatorBody`）：挂起且还没有结果时
+    /// 是空的；失败是一行原因 + 一行「重试」；成功是按路径剪枝的结果树——匹配
+    /// 文件的每一级目录都保留（可收起），文件行照常可点——其后是说明行：没有
+    /// 匹配项（开着过滤器时带信息钮）、只显示前 N 个、结果可能不完整。结果数
+    /// 不在树里，是搜索栏下方的状态行（`dock_search_status`）。
+    fn dock_search_items(&self, search: &DockSearch, out: &mut Vec<gpui_base::TreeItem>) {
+        let note = |variant: &str, text: String| {
+            gpui_base::TreeItem::new(format!("n:{variant}:search"), text).disabled(true)
+        };
+        match &search.result {
+            None => {}
+            Some(DockSearchAnswer::Failed((kind, message))) => {
+                out.push(note(
+                    "failed",
+                    format!("搜索失败：{}", files_failure_line(*kind, message)),
+                ));
+                out.push(gpui_base::TreeItem::new("a:retry", "重试"));
+            }
+            Some(DockSearchAnswer::Found(found)) => {
+                if let Some(root_path) = self.dock.root.clone() {
+                    push_search_nodes(&search_trie(&found.matches), &root_path, &search.collapsed, out);
+                }
+                if found.matches.is_empty() {
+                    out.push(note("empty", "没有匹配项".to_string()));
+                }
+                if found.truncated {
+                    out.push(note(
+                        "truncated",
+                        format!("只显示前 {} 个结果，请缩小搜索范围。", found.matches.len()),
+                    ));
+                }
+                if found.incomplete {
+                    out.push(note(
+                        "incomplete",
+                        "文件数超过搜索上限，或部分目录未能读取，因此结果可能不完整。".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
     /// 重载：丢全部层，重问根层与展开中的层（上游 reload 语义）。原先只
     /// 重问展开集——根层不在其中，重载后整棵树是空的，直到切会话。
-    fn dock_reload_tree(&mut self) {
+    fn dock_reload_tree(&mut self, cx: &mut Context<Self>) {
         let paths: Vec<String> = self.dock.expanded.iter().cloned().collect();
         let root = self.dock.root.clone();
         self.dock.levels.clear();
@@ -3907,6 +4442,8 @@ impl AppView {
         for p in &paths {
             self.dock_load(p);
         }
+        // 搜索结果是某次遍历的快照：重载时输入框里还有文本就重搜一遍
+        self.dock_search_invalidate(cx);
     }
 
     /// fs watch 的轮询等价（#9；上游 `DirectoryNode` 的 automatic 语义）：dock
@@ -4038,15 +4575,47 @@ impl AppView {
                     cx,
                     move |_, _, cx| {
                         t_reload.update(cx, |v, cx| {
-                            v.dock_reload_tree();
+                            v.dock_reload_tree(cx);
                             cx.notify();
                         });
                     },
                 ),
-            );
+            )
+            .child({
+                // 上游搜索钮：重载钮之后，tooltip「搜索文件」；栏开着时
+                // `aria-expanded` 样式（一级字 + hover 底常驻）
+                let t_search = this.clone();
+                bar_tool_btn(
+                    "dock-files-search",
+                    "icons/search.svg",
+                    dsh_gpui::ui_metrics::FILES_TOOL_GLYPH_PX,
+                    dsh_gpui::ui_metrics::FILES_TOOL_SIZE_PX,
+                    "搜索文件",
+                    self.dock.search_open,
+                    cx,
+                    move |_, window, cx| {
+                        t_search.update(cx, |v, cx| v.dock_toggle_search(window, cx));
+                    },
+                )
+            });
         // 树体：官方 Tree（虚拟列表、方向键 / Enter、tree / treeitem 语义、
         // 滚动条与滚动回弹都是官方的），行内容自画（`dock_tree_row`）。上游
-        // `.body`：margin-right 2px、padding 8px 0 8px 8px。
+        // `.body`：margin-right 2px、padding 8px 0 8px 8px。搜索期间树体是
+        // 结果树，喂给它自己的官方 `TreeState`（滚动位置与展开状态各管各的）。
+        let searching = self.dock.search.is_some();
+        let query: SharedString = if searching {
+            self.dock.search_query.clone().into()
+        } else {
+            "".into()
+        };
+        let tree = if searching { &self.dock.result_tree } else { &self.dock.tree };
+        // 空结果时信息钮的提示：这次搜索用了哪些过滤器
+        let hint: Option<SharedString> = self
+            .dock
+            .search
+            .as_ref()
+            .and_then(|search| search.filters.empty_hint())
+            .map(|hint| hint.to_string().into());
         let body = div()
             .flex_grow_1()
             .min_h_0()
@@ -4057,16 +4626,138 @@ impl AppView {
             .pl(px(8.0))
             .pr(px(2.0))
             .child(
-                gpui_component::tree::Tree::new(&self.dock.tree, {
+                gpui_component::tree::Tree::new(tree, {
                     let this = this.clone();
-                    move |ix, entry, selected, _, _| dock_tree_row(ix, entry, selected, &this)
+                    let hint = hint.clone();
+                    move |ix, entry, selected, _, _| {
+                        dock_tree_row(ix, entry, selected, &this, &query, &hint)
+                    }
                 })
                 // 官方根是 size_full；这里它是弹性列的最后一项，按 flex 量
                 .flex_1()
                 .min_h_0()
                 .w_full(),
             );
-        div().flex_grow_1().min_h_0().v_flex().child(header).child(body)
+        let panel = div().flex_grow_1().min_h_0().v_flex().child(header);
+        // 搜索栏（上游：默认收起；栏开着时在头部与树体之间）
+        let panel = match self.dock.search_input.as_ref().filter(|_| self.dock.search_open) {
+            Some(input) => panel.child(self.dock_search_bar(input, this, cx)),
+            None => panel,
+        };
+        // 结果状态行常驻在栏下：有搜索时报告结果数 / 转圈，没有搜索时不占高
+        match self.dock_search_status() {
+            Some(status) => panel.child(status),
+            None => panel,
+        }
+        .child(body)
+    }
+
+    /// 搜索栏下方的结果状态行（上游 `.searchStatus`，polite live region）：
+    /// 有搜索时报告结果数，搜索进行中在其后转圈——上一次的结果还在显示时
+    /// 两个都有；只有失败或没有搜索时不出。转圈用官方 `Spinner`（12px、
+    /// 三级字色；上游是 `StateDot ongoing` 的转环，外形按官方组件走）。
+    fn dock_search_status(&self) -> Option<Div> {
+        use dsh_gpui::ui_metrics as fm;
+        use gpui_component::spinner::Spinner;
+        use gpui_component::{Size, Sizable as _};
+        let search = self.dock.search.as_ref()?;
+        let found = match &search.result {
+            Some(DockSearchAnswer::Found(found)) => Some(found.matches.len()),
+            _ => None,
+        };
+        if found.is_none() && !search.pending {
+            return None;
+        }
+        let tk = theme::t();
+        let mut line = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(fm::FILES_SEARCH_STATUS_GAP_PX))
+            .min_h(px(fm::FILES_SEARCH_STATUS_MIN_H_PX))
+            .pt(px(fm::FILES_SEARCH_STATUS_PAD_TOP_PX))
+            .px(px(fm::FILES_SEARCH_STATUS_PAD_X_PX))
+            .text_size(px(fm::FILES_SEARCH_STATUS_FONT_PX))
+            .line_height(px(fm::FILES_SEARCH_STATUS_MIN_H_PX - fm::FILES_SEARCH_STATUS_PAD_TOP_PX))
+            .text_color(tk.text_3);
+        if let Some(count) = found {
+            line = line.child(format!("{count} 个结果"));
+        }
+        if search.pending {
+            line = line.child(
+                Spinner::new()
+                    .with_size(Size::Size(px(fm::FILES_SEARCH_SPINNER_PX)))
+                    .color(tk.text_3.into()),
+            );
+        }
+        Some(line)
+    }
+
+    /// 文件页搜索栏（上游 FilesBody `.searchBar` / `.searchField`）：一个
+    /// layer-1 底、0.5px l4 描边的输入盒（聚焦时描边换 business-primary），
+    /// 内含搜索框、隐藏项眼睛、有文本时的清除钮（与眼睛同一规格的栏内工具
+    /// 钮）。栏首的搜索设置钮与设置面板（排除规则 / 遵循忽略文件）另案，见
+    /// backlog #168——没有面板之前不放点了没反应的钮。
+    fn dock_search_bar(&self, input: &Entity<InputState>, this: &Entity<AppView>, cx: &App) -> Div {
+        use dsh_gpui::ui_metrics as fm;
+        let tk = theme::t();
+        let field_border: gpui::Hsla =
+            if self.dock.search_focused { tk.accent.into() } else { tk.border_l4 };
+        let t_eye = this.clone();
+        let eye = bar_tool_btn(
+            "dock-search-hidden",
+            if self.dock.show_hidden { "icons/eye.svg" } else { "icons/eye-off.svg" },
+            fm::FILES_SEARCH_TOOL_GLYPH_PX,
+            fm::FILES_SEARCH_TOOL_SIZE_PX,
+            "显示隐藏项",
+            self.dock.show_hidden,
+            cx,
+            move |_, _, cx| {
+                t_eye.update(cx, |v, cx| v.dock_toggle_hidden(cx));
+            },
+        );
+        div()
+            .flex_none()
+            .h(px(fm::FILES_SEARCH_BAR_H_PX))
+            .pt(px(fm::FILES_SEARCH_BAR_PAD_TOP_PX))
+            .pb(px(fm::FILES_SEARCH_BAR_PAD_BOTTOM_PX))
+            .px(px(fm::FILES_SEARCH_BAR_PAD_X_PX))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(fm::FILES_SEARCH_FIELD_GAP_PX))
+                    .px(px(fm::FILES_SEARCH_FIELD_PAD_X_PX))
+                    .rounded(px(fm::FILES_SEARCH_FIELD_RADIUS_PX))
+                    .bg(tk.layer1)
+                    .border(px(fm::FILES_SEARCH_FIELD_BORDER_PX))
+                    .border_color(field_border)
+                    .child(
+                        Input::new(input)
+                            .appearance(false)
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(fm::FILES_SEARCH_INPUT_PAD_X_PX)),
+                    )
+                    .child(eye)
+                    // 有文本时的清除钮（与眼睛同一规格；上游 `query !== ''`）
+                    .when(!self.dock.search_text.is_empty(), |field| {
+                        let t_clear = this.clone();
+                        field.child(bar_tool_btn(
+                            "dock-search-clear",
+                            "icons/close.svg",
+                            fm::FILES_SEARCH_TOOL_GLYPH_PX,
+                            fm::FILES_SEARCH_TOOL_SIZE_PX,
+                            "清空搜索",
+                            false,
+                            cx,
+                            move |_, window, cx| {
+                                t_clear.update(cx, |v, cx| v.dock_search_clear(window, cx));
+                            },
+                        ))
+                    }),
+            )
     }
 
     /// 收敛视图：agent 切到被查看的会话（轮终 / 发送前的安全网）。

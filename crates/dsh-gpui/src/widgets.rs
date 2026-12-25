@@ -372,6 +372,43 @@ pub(crate) fn svg_tool_btn(
         .child(Icon::default().path(icon_path).size(px(glyph)))
 }
 
+/// 开关形工具钮（上游 FilesBody `.tool` + `.searchTool`：`aria-pressed` /
+/// `aria-expanded` 为真时一级字 + hover 底常驻）。头部搜索钮 28×28 / 15px
+/// 字形，搜索栏里的眼睛与清除钮 24×24 / 14px，尺寸由调用处给。栏内提示不设
+/// 延迟——上游 Tooltip 默认 0ms，只有头部工具钮显式给 500ms。`pressed` 只管
+/// 外观与无障碍状态，开合状态在调用方。
+pub(crate) fn bar_tool_btn(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    glyph: f32,
+    size: f32,
+    tooltip: &'static str,
+    pressed: bool,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let tk = theme::t();
+    Button::new(id)
+        .custom(crate::kit::quiet_hover_fg(cx, tk.text_2, tk.text))
+        .size(px(size))
+        .flex_none()
+        .p_0()
+        .rounded(px(dsh_gpui::ui_metrics::RADIUS_SM_PX))
+        .cursor_pointer()
+        .tooltip(tooltip)
+        .tooltip_placement(Placement::Bottom)
+        .tooltip_show_delay(std::time::Duration::ZERO)
+        .toggled(pressed)
+        .when(pressed, |b| b.bg(tk.hover))
+        .on_click(on_click)
+        .child(
+            Icon::default()
+                .path(icon_path)
+                .size(px(glyph))
+                .when(pressed, |icon| icon.text_color(tk.text)),
+        )
+}
+
 /// 折叠栏 36×36 图标钮（web rail `.collapsed .iconButton`：36×36、R12，一级字）。
 /// 图标 18px 超出官方 Size 档位（16/24），走子元素自带尺寸，内距清零。
 pub(crate) fn rail_icon(

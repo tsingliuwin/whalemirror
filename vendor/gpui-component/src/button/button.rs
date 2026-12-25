@@ -239,6 +239,9 @@ pub struct Button {
     )>,
     tooltip_placement: Option<Placement>,
     tooltip_show_delay: Option<Duration>,
+    // [dsh] The widest the tooltip may be; longer text wraps instead of
+    // running across the window. `None` keeps the tooltip's own width.
+    tooltip_max_width: Option<Pixels>,
     tooltip_builder: Option<Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyView>>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     on_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
@@ -290,6 +293,7 @@ impl Button {
             tooltip: None,
             tooltip_placement: None,
             tooltip_show_delay: None,
+            tooltip_max_width: None,
             tooltip_builder: None,
             on_click: None,
             focus_ring_enabled: true,
@@ -444,6 +448,17 @@ impl Button {
     /// Defaults to [`gpui_base::TooltipDefaults::show_delay`].
     pub fn tooltip_show_delay(mut self, delay: Duration) -> Self {
         self.tooltip_show_delay = Some(delay);
+        self
+    }
+
+    /// [dsh] Cap the width of the button's tooltip.
+    ///
+    /// Text wider than `max_width` wraps onto further lines. Applies to
+    /// [`Self::tooltip`] and [`Self::tooltip_with_action`]; a tooltip
+    /// built from an element sizes itself. Omitting it leaves the tooltip
+    /// as wide as its text.
+    pub fn tooltip_max_width(mut self, max_width: Pixels) -> Self {
+        self.tooltip_max_width = Some(max_width);
         self
     }
 
@@ -682,6 +697,7 @@ impl RenderOnce for Button {
         let loading = self.loading;
         let tooltip_placement = self.tooltip_placement;
         let tooltip_show_delay = self.tooltip_show_delay;
+        let tooltip_max_width = self.tooltip_max_width;
         let hover_group = self.hover_group;
         let hover_group_held = self.hover_group_held;
         let (border_corners, border_edges) =
@@ -990,6 +1006,7 @@ impl RenderOnce for Button {
                     tooltip_show_delay,
                     move |window, cx| {
                         Tooltip::new(tooltip.clone())
+                            .when_some(tooltip_max_width, |this, max_width| this.max_w(max_width))
                             .when_some(action.clone(), |this, (action, context)| {
                                 this.action(
                                     action.boxed_clone().as_ref(),
@@ -2119,6 +2136,17 @@ mod tests {
         assert!(button.tab_stop);
         assert!(!button.dropdown_caret);
         assert!(matches!(button.rounded, ButtonRounded::Medium));
+    }
+
+    /// A button's tooltip has no width cap until one is asked for, so the
+    /// default leaves a short label as wide as its text.
+    #[test]
+    fn a_tooltip_width_cap_is_opt_in() {
+        let plain = Button::new("plain").tooltip("Save");
+        assert_eq!(plain.tooltip_max_width, None);
+
+        let capped = Button::new("capped").tooltip("Save").tooltip_max_width(px(300.));
+        assert_eq!(capped.tooltip_max_width, Some(px(300.)));
     }
 
     /// A button paints an open popup the way it paints a selection, but the

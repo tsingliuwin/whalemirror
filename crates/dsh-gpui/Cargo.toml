@@ -48,6 +48,8 @@ serde_yaml = "0.9"
 chrono = "0.4"
 rfd = "0.15"
 serde_json.workspace = true
+# 文件页搜索：ripgrep 的忽略规则（.gitignore / .ignore / 隐藏项），与上游 searchWorkspace 一致
+ignore = "0.4"
 [dev-dependencies]
 usvg = "0.45.1"
 resvg = "0.45.1"

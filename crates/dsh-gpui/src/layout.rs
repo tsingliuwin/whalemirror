@@ -1,13 +1,11 @@
-//! 外部框架层：三栏列宽契约 + 拖拽框架。
+//! 外部框架层：三栏列宽契约 + 拖拽把手。
 //!
 //! 列宽数值对齐参考 `packages/client/ui-layout/src/client/columns.ts`；
-//! 拖拽沿用 Zed redistributable_columns 的 on_drag/on_drag_move 模式
-//! （起拖在把手，跟手在根容器，指针越出把手不丢事件）。
+//! 把手是官方独立 `resize_handle`（命中带、光标、按压 / 拖拽生命周期归
+//! 官方），拖什么仍由本仓的列宽契约决定：起拖在把手，跟手在根容器的
+//! `on_drag_move`（指针越出把手也不丢事件）。
 
 use gpui::*;
-
-use crate::theme;
-
 
 // 数值全部来自 lib 的 columns 契约（与上游 columns.ts 逐项对齐）：
 // 曾把 CENTER_MIN 写成 640（上游 400）且 DETAILS_MAX 520（上游按
@@ -49,45 +47,32 @@ pub(crate) enum DragSide {
     Details,
 }
 
-/// 列宽拖拽载荷（借鉴 Zed redistributable_columns 的 on_drag/on_drag_move
-/// 模式：拖起后由整窗 on_drag_move 跟手，指针越出把手也不丢事件）。
+/// 列宽拖拽载荷：把手的官方 `on_drag` 带出它，拖起后由整窗
+/// `on_drag_move` 跟手，指针越出把手也不丢事件。
 #[derive(Clone, Copy)]
 pub(crate) struct ColumnDrag {
     pub(crate) side: DragSide,
 }
 // --- 小组件 / 帮手 -----------------------------------------------------------
 
-/// 列宽把手：`on_drag` 起拖（借鉴 Zed render_column_resize_divider），
-/// 宽度由根容器上的 `on_drag_move::<ColumnDrag>` 按指针绝对位置跟手更新。
-pub(crate) fn drag_handle(side: DragSide) -> Stateful<Div> {
-    // 16px 命中带骑缝（±8px，起拖容错）；悬浮高亮画在中间的窄带
-    // 上，恢复早期 8px 细高亮的观感。
-    let group: SharedString = match side {
+/// 列宽把手：官方独立 `resize_handle`——骑缝命中带、`col-resize` 光标、
+/// 按压 / 拖拽的状态推进与「按在把手上不让祖先夺焦点」都是官方的；拖什么
+/// 由调用方决定，宽度仍由根容器上的 `on_drag_move::<ColumnDrag>` 按指针
+/// 绝对位置跟手更新（`compute_columns` 契约不变）。
+///
+/// 外观：现行 web 的把手不画任何高亮（AppFrame `.handle`：8px 命中条、
+/// `cursor: col-resize`，没有 pill——「details 列曾是唯一有的，右栏从未有
+/// 过」），外观渲染器给空元素；官方命中带是 9px（±4），比 web 宽 1px。
+///
+/// 把手是绝对定位的（左缘 −4px、骑在所在容器的左边界上），必须作为
+/// **分隔线右侧那一列**的子元素落下——官方面板组也挂在后一栏的左缘；若
+/// 当成列与列之间的流内条目，会被后画的那一列盖住半边命中带。
+pub(crate) fn drag_handle(side: DragSide) -> gpui_component::resizable::ResizeHandle<ColumnDrag, Empty> {
+    let id: SharedString = match side {
         DragSide::Sidebar => "drag-sidebar".into(),
         DragSide::Details => "drag-details".into(),
     };
-    let group_h = group.clone();
-    div()
-        .id(group.clone())
-        .w(px(16.0))
-        .h_full()
-        .flex_none()
-        .mx(px(-8.0))
-        .cursor_col_resize()
-        .group(group_h)
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_1()
-                .right_1()
-                .opacity(0.0)
-                .group_hover(group.clone(), |s| s.opacity(1.0))
-                .bg(theme::t().border_l2),
-        )
-        .on_drag(
-            ColumnDrag { side },
-            |_drag, _offset, _window, cx| cx.new(|_| gpui::Empty),
-        )
+    gpui_component::resizable::resize_handle::<ColumnDrag, Empty>(id, Axis::Horizontal)
+        .on_drag(ColumnDrag { side }, |_drag, _offset, _window, cx| cx.new(|_| Empty))
+        .with_appearance(std::rc::Rc::new(|_, _, _| Some(Empty.into_any_element())))
 }

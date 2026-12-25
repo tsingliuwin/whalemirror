@@ -7561,8 +7561,8 @@ impl Render for AppView {
             .relative()
             .bg(theme::t().bg_base)
             .text_color(theme::t().text)
-            // Zed redistributable_columns 模式：拖拽期间 move 事件全窗捕获，
-            // 指针越过 8px 把手也照常跟手（捕获阶段，一处分发）。
+            // 把手的官方 on_drag 只负责起拖；拖拽期间 move 事件由这里（根容器）
+            // 全窗跟手，指针越出命中带也照常更新列宽。
             .on_drag_move::<ColumnDrag>(move |ev, window, cx| {
                 let side = ev.drag(cx).side;
                 let x: f32 = ev.event.position.x.into();
@@ -7600,13 +7600,20 @@ impl Render for AppView {
                 });
             })
             .child(self.sidebar.clone());
-        if !collapsed {
-            root = root.child(drag_handle(DragSide::Sidebar));
-        }
-        root = root.child(self.render_center(cw, this.clone(), has_text, &snap, cx));
+        // 把手落在分隔线右侧那一列的左缘上（官方 `resize_handle` 是绝对定位，
+        // 官方面板组同样挂在后一栏）；侧栏收起时没有把手（web 同）。
+        let center = self.render_center(cw, this.clone(), has_text, &snap, cx);
+        let center = match (!collapsed).then(|| drag_handle(DragSide::Sidebar)) {
+            Some(handle) => center.child(handle),
+            None => center,
+        };
+        root = root.child(center);
         if dw > 0.0 {
-            root = root.child(drag_handle(DragSide::Details));
-            root = root.child(self.render_details(dw, this.clone(), cx));
+            root = root.child(
+                self.render_details(dw, this.clone(), cx)
+                    .relative()
+                    .child(drag_handle(DragSide::Details)),
+            );
         }
         if self.dock.open {
             root = root.child(self.render_dock(DOCK_WIDTH, this.clone(), cx));

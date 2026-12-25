@@ -122,6 +122,9 @@ pub struct Tokens {
     pub tag_subtool_fg: Rgba,
     /// 轨迹 subtool tag 底（color-mix(warn-tertiary 58%, bg-layer-1) 实值）。
     pub tag_subtool_bg: Rgba,
+    /// `--dsw-alias-markdown-tag`（右栏 dock 激活芯片底；亮 = bluish-75 /
+    /// 暗 = bluish-850）。
+    pub tag_fill: Rgba,
 }
 
 /// 暗色主题（`body[data-ds-dark-theme]`）。
@@ -170,6 +173,7 @@ pub const DARK: Tokens = Tokens {
     tag_context_fg: rgb_const(0x59c984),        // mix(green-500 68%, label-2)
     tag_subtool_fg: rgb_const(0xcb975f),        // mix(amber-600 62%, label-3)
     tag_subtool_bg: rgb_const(0x252421),        // mix(amber-900 58%, layer-1)
+    tag_fill: rgb_const(0x2c2c2e),              // neutral-bluish-850
 };
 
 /// 亮色主题（`body` 默认段）。
@@ -218,6 +222,7 @@ pub const LIGHT: Tokens = Tokens {
     tag_context_fg: rgb_const(0x36a762),        // mix(green-500 68%, label-2)
     tag_subtool_fg: rgb_const(0xba864f),        // mix(amber-600 62%, label-3)
     tag_subtool_bg: rgb_const(0xfef9f1),        // mix(amber-100 58%, layer-1)
+    tag_fill: rgb_const(0xf1f3f5),              // neutral-bluish-75
 };
 
 static ACTIVE: RwLock<Tokens> = RwLock::new(DARK);

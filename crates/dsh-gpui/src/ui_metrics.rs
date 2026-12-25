@@ -77,6 +77,44 @@ pub const TABS_GAP_PX: f32 = 32.0;
 pub const TABS_PAD_LEFT_PX: f32 = 8.0;
 pub const TABS_MARGIN_TOP_PX: f32 = 10.0;
 
+// ---- 右栏 dock 页签条（上游 ui-dockkit dockkit.module.css）----
+//
+// `.tabStrip`：flex、gap 4、高 28、`padding: 10px 6px 0 10px`（盒高 38），
+// role=tablist。里面依次是 `.stripTabs`（芯片 + 分隔槽，无 gap，`flex: 0 1 auto`，
+// 先于其后任何控件让位）、`.addTab`、`.stripFill`（`flex: 1 1 0`）、`.stripChrome`
+// （gap 4 的 28px 图标钮）。`.tab`（芯片）：`flex: 0 1 auto`，min-width 80 /
+// max-width 170 是 **content-box**（加 20px 内距 = 边框盒 100–190），高 28、
+// `padding: 0 10`、13px / 行高 1、R8；`.tabTitle` 行高 1.4（= 18.2）、gap 5。
+// `.tabClose` 绝对定位 top 4 / right 4，20×20、R8、14px 字形，不占流（芯片带不带
+// 关闭钮同宽）。`.slot` 是两枚芯片间的 10×28 槽，中间 0.5×14 的 l4 发丝，激活芯片
+// 两侧的槽留空。
+pub const DOCK_STRIP_HEIGHT_PX: f32 = 38.0;
+pub const DOCK_STRIP_CONTROL_HEIGHT_PX: f32 = 28.0;
+pub const DOCK_STRIP_PAD_TOP_PX: f32 = 10.0;
+pub const DOCK_STRIP_PAD_LEFT_PX: f32 = 10.0;
+pub const DOCK_STRIP_PAD_RIGHT_PX: f32 = 6.0;
+pub const DOCK_STRIP_GAP_PX: f32 = 4.0;
+pub const DOCK_CHIP_HEIGHT_PX: f32 = 28.0;
+pub const DOCK_CHIP_MIN_WIDTH_PX: f32 = 100.0; // 80 content-box + 20 padding
+pub const DOCK_CHIP_MAX_WIDTH_PX: f32 = 190.0; // 170 content-box + 20 padding
+pub const DOCK_CHIP_PAD_X_PX: f32 = 10.0;
+pub const DOCK_CHIP_GAP_PX: f32 = 5.0;
+pub const DOCK_CHIP_RADIUS_PX: f32 = RADIUS_SM_PX;
+pub const DOCK_CHIP_FONT_PX: f32 = 13.0;
+pub const DOCK_CHIP_TITLE_LEADING_PX: f32 = 18.2; // 13 × 1.4
+pub const DOCK_CHIP_CLOSE_SIZE_PX: f32 = 20.0;
+pub const DOCK_CHIP_CLOSE_INSET_PX: f32 = 4.0;
+pub const DOCK_CHIP_CLOSE_GLYPH_PX: f32 = 14.0;
+pub const DOCK_SLOT_WIDTH_PX: f32 = 10.0;
+pub const DOCK_SLOT_RULE_HEIGHT_PX: f32 = 14.0;
+// 标题尾部渐隐（`.tabTitle` 的 mask-image）：平时淡出最后 16px；关闭钮显形时
+// 标题末 14px 压在钮下（钮占芯片末 24px，标题止于内距 10px），从 30px 处淡出。
+pub const DOCK_CHIP_TITLE_FADE_PX: f32 = 16.0;
+pub const DOCK_CHIP_TITLE_FADE_WITH_CLOSE_PX: f32 = 30.0;
+/// `.addTab` 的加号字形；`.iconButton svg`（收起钮）。
+pub const DOCK_ADD_GLYPH_PX: f32 = 14.0;
+pub const DOCK_COLLAPSE_GLYPH_PX: f32 = 15.0;
+
 // ---- 侧栏 dock 文件树（上游 ui-sidebar-files FileTree.module.css / FilesBody.module.css）----
 //
 // `.action`（行本体）：`padding: 5px 10px`、`gap: 6`、`border-radius:
@@ -541,6 +579,41 @@ mod tests {
         // 按压区高度（35）远大于可视行（25）——这就是本轮要修的热区
         let visual = TAB_TEXT_HEIGHT_PX + TAB_PAD_BOTTOM_PX;
         assert!(TAB_PRESS_HEIGHT_PX > visual, "按压区 {TAB_PRESS_HEIGHT_PX} 应大于可视行 {visual}");
+    }
+
+    #[test]
+    fn dock_strip_matches_upstream_dockkit() {
+        // .tabStrip：高 28 + 上内距 10 = 盒高 38；内距 10px 6px 0 10px；gap 4
+        assert_eq!(DOCK_STRIP_PAD_TOP_PX + DOCK_STRIP_CONTROL_HEIGHT_PX, DOCK_STRIP_HEIGHT_PX);
+        assert_eq!(
+            (DOCK_STRIP_PAD_TOP_PX, DOCK_STRIP_PAD_LEFT_PX, DOCK_STRIP_PAD_RIGHT_PX),
+            (10.0, 10.0, 6.0)
+        );
+        assert_eq!(DOCK_STRIP_GAP_PX, 4.0);
+        // .tab：min/max-width 是 content-box，加左右内距才是边框盒（100–190）
+        assert_eq!(DOCK_CHIP_MIN_WIDTH_PX, 80.0 + 2.0 * DOCK_CHIP_PAD_X_PX);
+        assert_eq!(DOCK_CHIP_MAX_WIDTH_PX, 170.0 + 2.0 * DOCK_CHIP_PAD_X_PX);
+        assert_eq!(DOCK_CHIP_HEIGHT_PX, DOCK_STRIP_CONTROL_HEIGHT_PX);
+        assert_eq!(DOCK_CHIP_RADIUS_PX, RADIUS_SM_PX);
+        assert_ne!(DOCK_CHIP_RADIUS_PX, 12.0, "胶囊 R12 不是上游形态（旧实现误用）");
+        // .tabTitle：行高 1.4 × 13
+        assert!((DOCK_CHIP_TITLE_LEADING_PX - DOCK_CHIP_FONT_PX * 1.4).abs() < 0.01);
+        // .tabClose：20×20、内缩 4、字形 14
+        assert_eq!(
+            (DOCK_CHIP_CLOSE_SIZE_PX, DOCK_CHIP_CLOSE_INSET_PX, DOCK_CHIP_CLOSE_GLYPH_PX),
+            (20.0, 4.0, 14.0)
+        );
+        // .slot：10 宽，发丝 14 高
+        assert_eq!((DOCK_SLOT_WIDTH_PX, DOCK_SLOT_RULE_HEIGHT_PX), (10.0, 14.0));
+        // 标题渐隐：关闭钮 20 + 内缩 4 = 占芯片末 24px，标题止于内距 10 → 末 14px 在钮下；
+        // 显形后的渐隐带比平时长出的正是这段
+        assert_eq!(DOCK_CHIP_CLOSE_SIZE_PX + DOCK_CHIP_CLOSE_INSET_PX - DOCK_CHIP_PAD_X_PX, 14.0);
+        assert_eq!(
+            DOCK_CHIP_TITLE_FADE_WITH_CLOSE_PX - DOCK_CHIP_TITLE_FADE_PX,
+            DOCK_CHIP_CLOSE_SIZE_PX + DOCK_CHIP_CLOSE_INSET_PX - DOCK_CHIP_PAD_X_PX
+        );
+        // 字形：加号 14、收起 15
+        assert_eq!((DOCK_ADD_GLYPH_PX, DOCK_COLLAPSE_GLYPH_PX), (14.0, 15.0));
     }
 
     #[test]

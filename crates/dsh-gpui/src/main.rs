@@ -46,12 +46,14 @@ use dsh_web::WebTool;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_base::input::{Editor, EditorState};
+use gpui_base::InteractiveElementExt as _;
 use gpui_base::Tabs;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::popover::{Popover, PopoverState};
 use gpui_component::progress::ProgressCircle;
+use gpui_component::scroll::ScrollableMask;
 use gpui_component::Placement;
 use gpui_component::tab::{Tab, UnderlineIndicator};
 use gpui_component::Selectable as _;
@@ -1570,6 +1572,60 @@ fn dock_pill(id: &'static str, open: bool, cx: &App) -> Button {
         .when(open, |b| b.bg(tk.hover))
 }
 
+/// 右栏页签条的图标钮（上游 dockkit `.addTab` / `.iconButton`：28×28、R8、
+/// 二级字；`.addTab` hover 升一级字并铺 hover 底，`.iconButton` hover 只铺底）。
+/// tooltip 在下方、延迟 500ms。字形走子元素 `Icon`——官方 `.icon()` 的尺寸由
+/// 按钮档位推出来（Small = 14），web 的 15px 不是档位；带子元素时官方按
+/// 「普通按钮」给左右内距，实例样式（官方放在最后一层）清掉才能居中。
+fn dock_strip_button(
+    id: &'static str,
+    icon: IconName,
+    glyph: f32,
+    hover_lift: bool,
+    tooltip: &'static str,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let tk = theme::t();
+    let variant = if hover_lift {
+        kit::quiet_hover_fg(cx, tk.text_2, tk.text)
+    } else {
+        kit::quiet(cx, tk.text_2)
+    };
+    Button::new(id)
+        .custom(variant)
+        .with_size(Size::Medium)
+        .size(px(dsh_gpui::ui_metrics::DOCK_STRIP_CONTROL_HEIGHT_PX))
+        .flex_none()
+        .p_0()
+        .rounded(px(dsh_gpui::ui_metrics::RADIUS_SM_PX))
+        .cursor_pointer()
+        .tooltip(tooltip)
+        .tooltip_placement(Placement::Bottom)
+        .tooltip_show_delay(Duration::from_millis(500))
+        .child(Icon::new(icon).size(px(glyph)))
+        .on_click(on_click)
+}
+
+/// 指针点击官方 `Tab`（或其子控件）后把焦点还给 composer——官方 `Tab` 按下即夺
+/// 焦点（web 的 button 同），不还的话点一下页签就打断输入。自动化任务页没有
+/// composer，不还；键盘激活（焦点本就该留在页签上）不动。
+fn refocus_composer_after_pointer(
+    app: &Entity<AppView>,
+    event: &ClickEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_)) {
+        return;
+    }
+    if app.read(cx).chat.read(cx).tab == CenterTab::Automation {
+        return;
+    }
+    let input = app.read(cx).input.clone();
+    input.update(cx, |state, cx| state.focus(window, cx));
+}
+
 /// 静态读数 pill（上游 `PlainPill`：没有对话框可开，不邀请交互）。
 fn dock_static_pill() -> Div {
     div()
@@ -2270,6 +2326,9 @@ pub(crate) struct AppView {
     details_open: bool,
     /// 右栏 dock（文件树/文件预览 tab 系统）
     pub(crate) dock: DockState,
+    /// 右栏页签条芯片区的滚动句柄（上游 dockkit `.stripTabs`：装不下的芯片
+    /// 在原处滚轮横滚、不画滚动条）。句柄要跨帧留存，滚动偏移才不会每帧归零。
+    dock_scroll: ScrollHandle,
     /// 轨迹消息/用户 cell 详情（与 selected_tool 互斥）
     selected_message: Option<MessageDetail>,
     details_width: f32,
@@ -2632,6 +2691,7 @@ impl AppView {
             files_stale: false,
                 expanded: HashSet::new(),
             },
+            dock_scroll: ScrollHandle::new(),
             selected_message: None,
             details_width: DETAILS_DEFAULT,
             viewport: 1280.0,
@@ -7434,7 +7494,7 @@ impl Render for AppView {
             root = root.child(self.render_details(dw, this.clone(), cx));
         }
         if self.dock.open {
-            root = root.child(self.render_dock(DOCK_WIDTH, this.clone()));
+            root = root.child(self.render_dock(DOCK_WIDTH, this.clone(), cx));
         }
         // 模态（官方 Dialog）：开合对齐到下面的业务状态，见 `sync_modal`。设置面板
         // 先于叠在它上面的两个弹层同步，保证层序。
@@ -10570,13 +10630,24 @@ impl AppView {
 
     /// 右侧详情面板（DetailsPanel）。
     /// 右栏 dock（上游 ui-sidebar-right + ui-dockkit 的本地最小形）：38px
-    /// tab 条（28px 胶囊 chips：类型图标 + 标题 + 悬停/活动显 ×；+ 钮；末端
-    /// 折叠钮）+ 活动 tab 体（文件树 / 带行号的代码预览）。split/float/拖拽
-    /// 与富渲染器面外，见偏差表。
-    fn render_dock(&self, width: f32, this: Entity<AppView>) -> Div {
+    /// tab 条（28px 芯片：类型图标 + 标题 + 悬停/激活显 ×；+ 钮；末端折叠钮）
+    /// + 活动 tab 体（文件树 / 带行号的代码预览）。split/float/拖拽与富渲染器
+    /// 面外，见偏差表。
+    ///
+    /// 页签条（backlog #154）：官方 dock（`DockArea` / `TabPanel`）是 Zed 式面板
+    /// 系统（split / float / 拖拽、矩形页签、自带一套状态模型），盖不住 web 的
+    /// 芯片条，判保留本地 dock 状态。芯片本身换成官方 `gpui_base::Tabs` + 不带
+    /// 外观的 `Tab`（tablist / tab 语义、方向键移焦、Enter / Space 激活），关闭 /
+    /// 加号 / 收起是官方 `Button`；几何与色值按上游 dockkit `dockkit.module.css`
+    /// 钉（`ui_metrics::DOCK_*`）。
+    fn render_dock(&self, width: f32, this: Entity<AppView>, cx: &App) -> Div {
+        use dsh_gpui::ui_metrics as m;
+        let tk = theme::t();
+        let n = self.dock.tabs.len();
+        let active = self.dock.active;
         let mut chips: Vec<AnyElement> = Vec::new();
         for (i, tab) in self.dock.tabs.iter().enumerate() {
-            let active = i == self.dock.active;
+            let is_active = i == active;
             let (icon, title): (AnyElement, String) = match tab {
                 DockTab::Files => (
                     widgets::file_kind_icon(crate::chat::FileKind::Folder, 16.0).into_any_element(),
@@ -10596,128 +10667,235 @@ impl AppView {
                     )
                 }
             };
+            // .slot：两枚芯片间的分隔槽（10×28，中间 0.5×14 的 l4 发丝）。激活芯片
+            // 是实底，两侧的槽留空——整行读成「夹在裸芯片之间的一枚 tab」。
+            // 发丝走 `border_l`：0.5px 宽的实底 quad 在 GPUI 里整条不出图，边框会
+            // 按设备像素取整成 1px 实线（本仓其余发丝同此）。
+            if i > 0 {
+                chips.push(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(m::DOCK_SLOT_WIDTH_PX))
+                        .h(px(m::DOCK_CHIP_HEIGHT_PX))
+                        .child(
+                            div()
+                                .w_0()
+                                .h(px(m::DOCK_SLOT_RULE_HEIGHT_PX))
+                                .when(i - 1 != active && !is_active, |rule| {
+                                    rule.border_l(px(0.5)).border_color(tk.border_l4)
+                                }),
+                        )
+                        .into_any_element(),
+                );
+            }
             let t_act = this.clone();
             let t_cls = this.clone();
-            let g: SharedString = format!("dock-chip-{i}").into();
+            let t_mid = this.clone();
+            let group: SharedString = format!("dock-chip-{i}").into();
+            // 标题尾部渐隐（web `.tabTitle` 的 mask-image）：关闭钮不占流、压在标题
+            // 末 14px 上，显形时标题从更靠前处淡出；平时只淡出最后 16px。渐隐到的
+            // 底色 = 芯片当时可见的底：激活 = tag 填充；悬停 = hover——`.tab:hover`
+            // 的特指度高于 `.tabActive`，悬停时底色是被 hover **替换**而不是叠加
+            // （GPUI 的 hover 样式同样是替换背景），所以悬停态不分激活与否。
+            let tag_fill: Hsla = tk.tag_fill.into();
+            let ground: Hsla = tk.bg_base.into();
+            let fade_width = if is_active {
+                m::DOCK_CHIP_TITLE_FADE_WITH_CLOSE_PX
+            } else {
+                m::DOCK_CHIP_TITLE_FADE_PX
+            };
+            let fade_to = if is_active { tag_fill } else { ground };
+            // `Hsla::blend(other)` 是把 other 叠在自己**上面**（底色在上层之前）
+            let hover_to = ground.blend(tk.hover);
             chips.push(
-                div()
-                    .id(SharedString::from(format!("dock-chip-{i}")))
-                    .group(g.clone())
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .h(px(28.0))
-                    .pl(px(10.0))
-                    .pr(px(10.0))
-                    .rounded(px(12.0))
-                    .text_size(px(theme::FONT_ROW))
-                    .line_height(px(18.0))
+                gpui_base::Tab::new(ElementId::NamedInteger("dock-chip".into(), i as u64))
+                    .selected(is_active)
+                    .set_position(i + 1, n)
+                    .accessibility_label(title.clone())
+                    .relative()
+                    .group(group.clone())
+                    .h(px(m::DOCK_CHIP_HEIGHT_PX))
+                    .px(px(m::DOCK_CHIP_PAD_X_PX))
+                    .min_w(px(m::DOCK_CHIP_MIN_WIDTH_PX))
+                    .max_w(px(m::DOCK_CHIP_MAX_WIDTH_PX))
+                    .justify_start()
+                    .gap(px(m::DOCK_CHIP_GAP_PX))
+                    .rounded(px(m::DOCK_CHIP_RADIUS_PX))
+                    .text_size(px(m::DOCK_CHIP_FONT_PX))
+                    .text_color(tk.text_2)
                     .cursor_pointer()
-                    .map(|d| {
-                        if active {
-                            d.bg(theme::t().hover).text_color(theme::t().text)
-                        } else {
-                            d.text_color(theme::t().text_2)
-                        }
+                    .hover(|st| st.bg(tk.hover))
+                    // 键盘焦点（tablist 的方向键漫游）画主题环：web 是全局
+                    // `:focus-visible` 的 2px 业务蓝描边；官方不带外观的 Tab 自己
+                    // 不画，这里内嵌 2px 画在芯片里，移焦时布局不动。
+                    .focus_visible(|st| {
+                        st.shadow(vec![BoxShadow {
+                            color: tk.accent.into(),
+                            offset: Point::default(),
+                            blur_radius: px(0.0),
+                            spread_radius: px(2.0),
+                            inset: true,
+                        }])
                     })
-                    .when(!active, |d| d.hover(|st| st.bg(theme::t().hover)))
-                    .on_click(move |_, _, cx| {
-                        t_act.update(cx, |v, cx| {
-                            v.dock_activate(i);
+                    .styles(|s| s.selected(|st| st.bg(tag_fill).text_color(tk.text)))
+                    // 上游 onAuxClick：中键点击关闭
+                    .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                        t_mid.update(cx, |v, cx| {
+                            v.dock_close(i);
                             cx.notify();
                         });
                     })
+                    .on_click(
+                        move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                            t_act.update(cx, |v, cx| {
+                                v.dock_activate(i);
+                                cx.notify();
+                            });
+                            refocus_composer_after_pointer(&t_act, event, window, cx);
+                        },
+                    )
                     .child(icon)
                     .child(
                         div()
-                            .max_w(px(120.0))
+                            .flex_1()
                             .min_w_0()
+                            .relative()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(title),
+                            .line_height(px(m::DOCK_CHIP_TITLE_LEADING_PX))
+                            .child(title)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right_0()
+                                    .w(px(fade_width))
+                                    .bg(linear_gradient(
+                                        90.,
+                                        linear_color_stop(fade_to.opacity(0.0), 0.0),
+                                        linear_color_stop(fade_to, 1.0),
+                                    ))
+                                    .group_hover(group.clone(), |st| {
+                                        st.w(px(m::DOCK_CHIP_TITLE_FADE_WITH_CLOSE_PX))
+                                            .bg(linear_gradient(
+                                                90.,
+                                                linear_color_stop(hover_to.opacity(0.0), 0.0),
+                                                linear_color_stop(hover_to, 1.0),
+                                            ))
+                                    }),
+                            ),
                     )
                     .child(
-                        div()
-                            .id(SharedString::from(format!("dock-chip-close-{i}")))
-                            .size(px(20.0))
+                        Button::new(ElementId::NamedInteger("dock-chip-close".into(), i as u64))
+                            .custom(kit::quiet_hover_fg(cx, tk.text_3, tk.text))
+                            .icon(IconName::Close)
+                            .with_size(Size::Small)
+                            .size(px(m::DOCK_CHIP_CLOSE_SIZE_PX))
                             .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .text_color(theme::t().text_3)
-                            .cursor_pointer()
-                            .opacity(if active { 1.0 } else { 0.0 })
-                            .group_hover(g, |st| st.opacity(1.0))
-                            .hover(|st| st.bg(theme::t().active).text_color(theme::t().text))
-                            .on_click(move |click, _, cx| {
-                                cx.stop_propagation();
-                                let _ = click;
-                                t_cls.update(cx, |v, cx| {
-                                    v.dock_close(i);
-                                    cx.notify();
-                                });
+                            .rounded(px(m::DOCK_CHIP_RADIUS_PX))
+                            .absolute()
+                            .top(px(m::DOCK_CHIP_CLOSE_INSET_PX))
+                            .right(px(m::DOCK_CHIP_CLOSE_INSET_PX))
+                            .tooltip("关闭")
+                            .tooltip_placement(Placement::Bottom)
+                            .tooltip_show_delay(Duration::from_millis(500))
+                            // 上游：隐藏即不可点（opacity 0 + pointer-events none）。
+                            // 鼠标点得到关闭钮时芯片必然正被悬停，所以不必另设拦截。
+                            // 键盘把焦点移到钮上时 web 会显形（focus-within），这里未做。
+                            .map(|b| {
+                                if is_active {
+                                    b
+                                } else {
+                                    b.opacity(0.0)
+                                        .group_hover(group.clone(), |st| st.opacity(1.0))
+                                }
                             })
-                            .child(Icon::new(IconName::Close).size(px(12.0))),
+                            .on_click(
+                                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                    // 钮是芯片的子元素：自己的点击不再冒泡成「激活芯片」
+                                    cx.stop_propagation();
+                                    t_cls.update(cx, |v, cx| {
+                                        v.dock_close(i);
+                                        cx.notify();
+                                    });
+                                    refocus_composer_after_pointer(&t_cls, event, window, cx);
+                                },
+                            ),
                     )
                     .into_any_element(),
             );
         }
         let t_add = this.clone();
         let t_hide = this.clone();
-        let strip = div()
-            .flex_none()
+        let scroll = self.dock_scroll.clone();
+        let strip = Tabs::new("dock-tabs")
             .flex()
+            .flex_none()
             .items_center()
-            .gap(px(4.0))
-            .h(px(38.0))
-            .pt(px(10.0))
-            .pl(px(10.0))
-            .pr(px(6.0))
-            .children(chips)
+            .gap(px(m::DOCK_STRIP_GAP_PX))
+            .h(px(m::DOCK_STRIP_HEIGHT_PX))
+            .pt(px(m::DOCK_STRIP_PAD_TOP_PX))
+            .pl(px(m::DOCK_STRIP_PAD_LEFT_PX))
+            .pr(px(m::DOCK_STRIP_PAD_RIGHT_PX))
+            // .stripTabs：芯片 + 分隔槽（无 gap），内容宽起步、先于其后任何控件
+            // 让位；芯片保 100px 下限，装不下的在原处滚轮横滚、不画滚动条
+            // （外层裁剪 + 内层滚动容器 + 竖滚轮转横滚的 mask，官方 TabBar 同法）。
             .child(
                 div()
-                    .id("dock-add")
-                    .size(px(28.0))
-                    .flex_none()
+                    .id("dock-strip")
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .rounded(px(12.0))
-                    .text_color(theme::t().text_2)
-                    .cursor_pointer()
-                    .hover(|st| st.bg(theme::t().hover).text_color(theme::t().text))
-                    .on_click(move |_, _, cx| {
-                        t_add.update(cx, |v, cx| {
-                            v.dock_add();
-                            cx.notify();
-                        });
-                    })
-                    .child(Icon::new(IconName::Plus).size(px(14.0))),
+                    .min_w_0()
+                    .overflow_x_hidden()
+                    .child(
+                        div()
+                            .id("dock-strip-inner")
+                            .flex()
+                            .items_center()
+                            .relative()
+                            .flex_1()
+                            .overflow_x_scroll()
+                            .lock_scroll_axis()
+                            .track_scroll(&scroll)
+                            .children(chips),
+                    )
+                    .child(ScrollableMask::vertical_wheel(&scroll)),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("dock-hide")
-                    .size(px(28.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .text_color(theme::t().text_2)
-                    .cursor_pointer()
-                    .hover(|st| st.bg(theme::t().hover).text_color(theme::t().text))
-                    .on_click(move |_, _, cx| {
-                        t_hide.update(cx, |v, cx| {
-                            v.dock.open = false;
-                            cx.notify();
-                        });
-                    })
-                    .child(Icon::new(IconName::PanelRight).size(px(15.0))),
-            );
+            .child(dock_strip_button(
+                "dock-add",
+                IconName::Plus,
+                m::DOCK_ADD_GLYPH_PX,
+                true,
+                "新标签页",
+                cx,
+                move |_, _, cx| {
+                    t_add.update(cx, |v, cx| {
+                        v.dock_add();
+                        cx.notify();
+                    });
+                },
+            ))
+            // .stripFill：先于一切让位的占位（flex: 1 1 0）
+            .child(div().flex_1().min_w_0())
+            .child(dock_strip_button(
+                "dock-hide",
+                IconName::PanelRight,
+                m::DOCK_COLLAPSE_GLYPH_PX,
+                false,
+                "收起侧边栏",
+                cx,
+                move |_, _, cx| {
+                    t_hide.update(cx, |v, cx| {
+                        v.dock.open = false;
+                        cx.notify();
+                    });
+                },
+            ));
         let body: AnyElement = match self.dock.tabs.get(self.dock.active) {
             Some(DockTab::Files) => self.dock_tree(&this).into_any_element(),
             Some(DockTab::File(fi)) => self.dock_preview(*fi, &this).into_any_element(),

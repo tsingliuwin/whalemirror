@@ -11,6 +11,7 @@
   gpui-base-1.1.0/         # 只含被补丁覆盖的文件，内容 == registry 原始源
     src/input/base/state.rs
     src/text/{mod,node,style}.rs
+    src/tree.rs
   gpui-component-1.1.0/
     src/text/mod.rs
     src/menu/{dropdown_menu,menu_item,popup_menu}.rs
@@ -119,6 +120,18 @@ fuzz 落位必做三项核对（fuzz 3 会把上下文行贴到别的分支上�
   官方值会盖掉调用处的；`.rounded(..)` 本来就是这个语义）。tab 的其余几何
   （35px 命中区 / 10px 内距 / 13·16·500）实例样式本就能盖。经
   `main.rs::render_tabs` 使用。
+- `gpui-base/src/tree.rs`（2026-12-25，#152 文件树迁移）。官方 `Tree` 注册了
+  `Confirm` 处理器（Enter 展开/收起选中的目录），但有两处缺口：① 与 `List`
+  不同，`tree::init` 没在 `Tree` 键上下文里绑定 Enter——处理器只在祖先上下文
+  自己绑了 Enter 时才跑得到（实机按 Enter 无反应）；② 选中的是叶子行时
+  处理器把 `Confirm` 吞掉且不报告——web 的行是 `<button>`，Enter 会激活，
+  文件树靠它用键盘打开文件。补丁：`init` 里补 `enter → Confirm`（与 `List`
+  同款）；`on_action_confirm` 对非目录行发 `TreeEvent::Activated(id)`（加在
+  既有枚举上，**不另开事件类型**——一个实体两个 `EventEmitter` 实现会让上游
+  既有的 `cx.subscribe` 闭包推断不出事件类型）。虚拟列表、方向键、tree /
+  treeitem 语义、滚动条与滚动回弹都是官方的，行内容自画（`main.rs::
+  dock_tree_row`），行高 / 内距 / 缩进 / hover 底（主题 `list_hover`）实例
+  样式与主题位盖得住，不需要更多补丁。
 
 **B. 本地专用扩展点**（上游无对应接口，长期保留）
 

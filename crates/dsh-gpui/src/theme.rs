@@ -307,6 +307,10 @@ pub fn apply(mode: ThemeMode, cx: &mut gpui::App) {
         c.secondary_hover = tk.elevated.into();
         c.muted = tk.layer1.into();
         c.muted_foreground = tk.text_3.into();
+        // 官方 ListItem 的 hover 底（`ListItem::render` 在实例样式之后挂
+        // `.hover`，调用处盖不住）：钉上游 `.row:hover` 的
+        // `interactive-bg-hover`。文件树（#152）的未选中行走这一位。
+        c.list_hover = tk.hover;
 
         // 浮层卡（官方 Popover / PopupMenu 的 popover_style 读这两位）。菜单卡
         // 另经 kit::MenuRow 钉到 web 的 menu 底，这里是其余官方浮层的兜底值

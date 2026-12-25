@@ -607,3 +607,123 @@
      /// The default body-text color.
      pub fn foreground(&self) -> Hsla {
          self.foreground
+--- a/src/tree.rs
++++ b/src/tree.rs
+@@ -31,6 +31,10 @@
+         KeyBinding::new("right", SelectRight, Some(CONTEXT)),
+         KeyBinding::new("shift-up", ExtendSelectionUp, Some(CONTEXT)),
+         KeyBinding::new("shift-down", ExtendSelectionDown, Some(CONTEXT)),
++        // [dsh] The tree handles `Confirm` (Enter expands the selected folder and
++        // reports a selected leaf) but, unlike `List`, bound no key to it, so the
++        // handler only ran inside a context that bound Enter itself.
++        KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
+         KeyBinding::new(
+             if cx.platform_info().is_mac() {
+                 "cmd-a"
+@@ -111,6 +115,11 @@
+ pub enum TreeEvent {
+     Expanded(SharedString),
+     Collapsed(SharedString),
++    /// [dsh] The keyboard confirmed (Enter) the selected entry and it is not
++    /// a folder. A leaf has no expansion to toggle, and the tree swallowed
++    /// `Confirm` without reporting it, so a tree whose leaves open something
++    /// (a file preview) could not learn of the key. Carries the entry's id.
++    Activated(SharedString),
+ }
+ 
+ impl TreeItem {
+@@ -612,17 +621,19 @@
+     }
+ 
+     fn on_action_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+-        if self
++        match self
+             .selected_ix
+-            .and_then(|ix| self.entries.get(ix).map(|entry| (ix, entry.is_folder())))
+-            .is_some_and(|(ix, is_folder)| {
+-                if is_folder {
+-                    self.toggle_expand(ix, cx);
+-                }
+-                is_folder
+-            })
++            .and_then(|ix| self.entries.get(ix).map(|entry| (ix, entry)))
+         {
+-            cx.notify();
++            Some((ix, entry)) if entry.is_folder() => {
++                self.toggle_expand(ix, cx);
++                cx.notify();
++            }
++            // [dsh] A confirmed leaf is reported; a disabled one stays inert.
++            Some((_, entry)) if !entry.is_disabled() => {
++                cx.emit(TreeEvent::Activated(entry.item().id.clone()));
++            }
++            _ => {}
+         }
+     }
+ 
+@@ -1233,6 +1244,65 @@
+         assert!(events.is_empty(), "no expansion event: {events:?}");
+     }
+ 
++    #[gpui::test]
++    fn confirming_a_leaf_reports_it_while_folders_still_expand(cx: &mut gpui::TestAppContext) {
++        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
++        let collector = cx.new(|cx| EventCollector::new(&state, cx));
++        let confirm = |ix: usize, cx: &mut VisualTestContext| {
++            cx.update(|window, cx| {
++                state.update(cx, |state, cx| {
++                    state.set_selected_index(Some(ix), cx);
++                    state.on_action_confirm(&Confirm { secondary: false }, window, cx);
++                });
++            });
++        };
++        cx.update(|_, cx| {
++            state.update(cx, |state, cx| {
++                state.set_items(
++                    vec![
++                        TreeItem::new("src", "src").child(TreeItem::new("src/lib.rs", "lib.rs")),
++                        TreeItem::new("README.md", "README.md"),
++                        TreeItem::new("broken.link", "broken.link").disabled(true),
++                    ],
++                    cx,
++                );
++            });
++        });
++
++        confirm(1, cx);
++        // A disabled leaf is inert, like a disabled folder.
++        confirm(2, cx);
++        // A folder confirms by expanding, and is not reported as a leaf.
++        confirm(0, cx);
++
++        let events = collector.read_with(cx, |collector, _| collector.events.borrow().clone());
++        // The leaf is reported; the folder confirms by expanding, as before
++        // (src, its child, the leaf and the disabled leaf are the four rows).
++        assert_eq!(
++            events,
++            vec![TreeEvent::Activated("README.md".into()), TreeEvent::Expanded("src".into())]
++        );
++        state.read_with(cx, |state, _| assert_eq!(state.entries.len(), 4));
++    }
++
++    #[gpui::test]
++    fn enter_on_a_painted_leaf_reports_it(cx: &mut TestAppContext) {
++        let (state, cx, _) = open_tree(cx, vec![folder(), TreeItem::new("README.md", "README.md")], false);
++        let collector = cx.new(|cx| EventCollector::new(&state, cx));
++        cx.update(|_, cx| init(cx));
++
++        let leaf = cx
++            .debug_bounds("tree-entry-1")
++            .expect("the leaf is painted")
++            .center();
++        cx.simulate_click(leaf, Modifiers::default());
++        // [dsh] Enter reaches the handler through the tree's own binding.
++        cx.simulate_keystrokes("enter");
++
++        let events = collector.read_with(cx, |collector, _| collector.events.borrow().clone());
++        assert_eq!(events, vec![TreeEvent::Activated("README.md".into())]);
++    }
++
+     struct TreeHarness {
+         state: Entity<TreeState>,
+         draggable: bool,

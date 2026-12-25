@@ -119,10 +119,12 @@ pub const DOCK_COLLAPSE_GLYPH_PX: f32 = 15.0;
 //
 // `.action`（行本体）：`padding: 5px 10px`、`gap: 6`、`border-radius:
 // var(--dsw-radius-md)` = **R12**；行高由内容决定（19.5 行高 + 上下 5px ≈
-// 29.5），不设固定高。`.level .level { padding-left: 18px }` 每层缩进 18。
-// `.note`（空目录/错误提示）`padding: 3px 10px`、12px 字。面板正文
+// 29.5），不设固定高。`.level .level { padding-left: calc(16px + 6px) }`
+// 每层缩进 22（2026-11-04 上游 83742e9c5c 起的值，此前是 18——本仓 12-25
+// 换官方 Tree 时按现行 CSS 校正）。`.note`（空目录/错误提示）`padding:
+// 3px 10px`、12px 字（行高继承面板的 1.5 = 18）。面板正文
 // `font-size: 13px; line-height: 1.5`（=19.5），不是 14/20。
-pub const FILE_TREE_INDENT_PX: f32 = 18.0;
+pub const FILE_TREE_INDENT_PX: f32 = 22.0;
 pub const FILE_TREE_ROW_PAD_X_PX: f32 = 10.0;
 pub const FILE_TREE_ROW_PAD_Y_PX: f32 = 5.0;
 pub const FILE_TREE_ROW_RADIUS_PX: f32 = RADIUS_MD_PX;
@@ -130,6 +132,7 @@ pub const FILE_TREE_ROW_GAP_PX: f32 = 6.0;
 pub const FILE_TREE_FONT_PX: f32 = 13.0;
 pub const FILE_TREE_LEADING_PX: f32 = 19.5; // 13 × 1.5
 pub const FILE_TREE_NOTE_FONT_PX: f32 = 12.0;
+pub const FILE_TREE_NOTE_LEADING_PX: f32 = 18.0; // 12 × 1.5
 pub const FILE_TREE_NOTE_PAD_Y_PX: f32 = 3.0;
 
 // ---- 预览头部路径行（上游 ui-sidebar-documentpreview TextPreview.module.css `.header`
@@ -822,15 +825,16 @@ mod tests {
         assert_eq!(FILE_TREE_ROW_PAD_Y_PX, 5.0);
         assert_eq!(FILE_TREE_ROW_RADIUS_PX, RADIUS_MD_PX);
         assert_eq!(FILE_TREE_ROW_GAP_PX, 6.0);
-        // 每层缩进 18
-        assert_eq!(FILE_TREE_INDENT_PX, 18.0);
+        // 每层缩进 22 = 16 + 6（现行 `.level .level`）
+        assert_eq!(FILE_TREE_INDENT_PX, 22.0);
         // 面板正文 13/1.5，行高 = 19.5 + 上下 5 ≈ 29.5（旧固定 30 且 14/20）
         assert_eq!(FILE_TREE_FONT_PX, 13.0);
         assert!((FILE_TREE_LEADING_PX - 19.5).abs() < 0.01);
         let row_h = FILE_TREE_LEADING_PX + FILE_TREE_ROW_PAD_Y_PX * 2.0;
         assert!((row_h - 29.5).abs() < 0.01, "row height {row_h}");
-        // .note：3px 竖内距、12px 字
+        // .note：3px 竖内距、12px 字（行高继承 1.5）
         assert_eq!(FILE_TREE_NOTE_FONT_PX, 12.0);
+        assert!((FILE_TREE_NOTE_LEADING_PX - 18.0).abs() < 0.01);
         assert_eq!(FILE_TREE_NOTE_PAD_Y_PX, 3.0);
     }
 

@@ -2055,6 +2055,133 @@ pub(crate) struct DockState {
     pub root: Option<String>,
     pub levels: HashMap<String, Result<dsh_gpui::DirLevel, (dsh_gpui::FilesErrorKind, String)>>,
     pub expanded: HashSet<String>,
+    /// 官方 `TreeState`（#152）：`levels` + `expanded` 每次变动后重建成条目树
+    /// 整体 `set_items`；展开/收起由官方状态机驱动，经 `TreeEvent` 回写
+    /// `expanded`。虚拟列表、键盘（方向键 / Enter）、tree / treeitem 语义、
+    /// 滚动条都是官方的，行内容自画。
+    pub tree: Entity<gpui_base::TreeState>,
+    /// 层级模型变过、尚未喂给 `tree`（多数变更点拿不到 cx，统一由 render
+    /// 开头收敛，见 `dock_sync_tree`）。
+    pub tree_dirty: bool,
+}
+
+/// 文件树行 id → （种类, 路径）。种类是 id 的首个字符：`d` 目录 / `f` 文件 /
+/// `o` 既非文件也非目录 / `n` 提示行（其后还有一段 `:<note>:` 再到路径）。
+fn dock_row_id(id: &str) -> (char, &str) {
+    let mut parts = id.splitn(2, ':');
+    let kind = parts.next().and_then(|k| k.chars().next()).unwrap_or('o');
+    let rest = parts.next().unwrap_or("");
+    // 提示行 id：`n:<note>:<路径>`
+    if kind == 'n' {
+        return ('n', rest.splitn(2, ':').nth(1).unwrap_or(""));
+    }
+    (kind, rest)
+}
+
+/// `TreeEvent` 带回的目录行 id → 路径（只有目录会展开/收起）。
+fn dock_row_path(id: &str) -> &str {
+    dock_row_id(id).1
+}
+
+/// 官方文件树的一行（#152）。几何照上游 FileTree.module.css：`.action`
+/// padding 5px 10px、gap 6、R-md、面板正文 13/1.5；嵌套层每层缩进
+/// `calc(16px + 6px)` = 22（2026-11-04 起，此前本仓钉的 18 已过期）；note 行
+/// padding 3px 10px、12px 三级字。选中行即光标行，铺上游 `.current` 的
+/// `interactive-bg-active`（官方 ListItem 选中态不被 hover 冲掉）；未选中行的
+/// hover 底是主题 `list_hover`（Theme 种成 `interactive-bg-hover`）。缩进走
+/// 外边距而非内距——上游缩进在行的父级 `<ul>` 上，hover 底随行一起右移。
+fn dock_tree_row(
+    ix: usize,
+    entry: &gpui_base::TreeEntry,
+    selected: bool,
+    this: &Entity<AppView>,
+) -> gpui_component::list::ListItem {
+    use dsh_gpui::ui_metrics as fm;
+    let (kind, path) = dock_row_id(&entry.item().id);
+    let label = entry.item().label.clone();
+    let nest = px(entry.depth() as f32 * fm::FILE_TREE_INDENT_PX);
+    let tk = theme::t();
+    if kind == 'n' {
+        return gpui_component::list::ListItem::new(ix)
+            .ml(nest)
+            .pl(px(fm::FILE_TREE_ROW_PAD_X_PX))
+            .pr(px(fm::FILE_TREE_ROW_PAD_X_PX))
+            .py(px(fm::FILE_TREE_NOTE_PAD_Y_PX))
+            .child(
+                kit::label(label, fm::FILE_TREE_NOTE_FONT_PX, fm::FILE_TREE_NOTE_LEADING_PX)
+                    .text_color(tk.text_3),
+            );
+    }
+    let file_icon =
+        (kind == 'f').then(|| crate::widgets::file_kind_icon(crate::chat::classify_file_type(&label), 16.0));
+    let name = div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(label);
+    let mut row = gpui_component::list::ListItem::new(ix)
+        .ml(nest)
+        .pl(px(fm::FILE_TREE_ROW_PAD_X_PX))
+        .pr(px(fm::FILE_TREE_ROW_PAD_X_PX))
+        .py(px(fm::FILE_TREE_ROW_PAD_Y_PX))
+        .rounded(px(fm::FILE_TREE_ROW_RADIUS_PX))
+        .text_size(px(fm::FILE_TREE_FONT_PX))
+        .line_height(px(fm::FILE_TREE_LEADING_PX))
+        .text_color(tk.text);
+    match kind {
+        'd' => {
+            row = row.cursor_pointer().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(fm::FILE_TREE_ROW_GAP_PX))
+                    .child(
+                        Icon::new(if entry.is_expanded() {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::FolderClosed
+                        })
+                        .size(px(16.0))
+                        .text_color(tk.text_3),
+                    )
+                    .child(name),
+            );
+        }
+        'f' => {
+            let t_open = this.clone();
+            let path = path.to_string();
+            row = row
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    t_open.update(cx, |v, cx| v.open_file_preview(path.clone(), cx));
+                    // 官方树的行按下即夺焦点；预览打开后树就卸载了，焦点
+                    // 还给 composer，打开文件不打断输入（目录行的焦点留在
+                    // 树上——点完就能用方向键，与 web 的行内按钮一致）
+                    let input = t_open.read(cx).input.clone();
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(fm::FILE_TREE_ROW_GAP_PX))
+                        .children(file_icon)
+                        .child(name),
+                );
+        }
+        _ => {
+            // 既非文件也非目录：不可选、灰显、无 hover（上游 .other / .inactive）
+            row = row
+                .disabled(true)
+                .child(div().flex().items_center().child(name));
+        }
+    }
+    if selected {
+        row = row.bg(tk.active);
+    }
+    row
 }
 
 /// 编辑卡模型行草稿（官方 ProviderEditor ModelListEditor 的行态）：
@@ -2327,6 +2454,9 @@ pub(crate) struct AppView {
     /// 切换会话待应用的输入草稿（set_value 需 window——渲染期应用，
     /// 同 pending_clear 模式）。
     pending_input: Option<String>,
+    /// 文件树的键盘激活打开了预览（树随「文件」页卸载，焦点不能悬空）：
+    /// 渲染期把焦点还给 composer（事件回调里拿不到 window）。
+    refocus_input: bool,
     /// @ 文件选中旗标（工具行/候选菜单点击 → 渲染期替换末词）
     file_mention_selected: Option<String>,
     /// 会话各自的 composer 草稿存档（上游 per-session input shell）。
@@ -2573,6 +2703,8 @@ impl AppView {
         });
         // 侧栏 entity：交互态自有；数据快照经 refresh_sidebar 推送。
         let sidebar = cx.new(|cx| SidebarView::new(this.clone(), search_input, cx));
+        // 文件树的官方状态机（#152）：实体先建，下面挂两类事件的订阅
+        let dock_tree = cx.new(|cx| gpui_base::TreeState::new(cx));
         let mut view = Self {
             agent,
             recorder: deps.recorder,
@@ -2697,6 +2829,7 @@ impl AppView {
             web_search_base_url_input,
             web_search_count_input,            pending_clear: false,
             pending_input: None,
+            refocus_input: false,
             file_mention_selected: None,
             session_drafts: HashMap::new(),
             queue_collapsed: true,
@@ -2720,6 +2853,8 @@ impl AppView {
                 root: None,
                 levels: HashMap::new(),
                 expanded: HashSet::new(),
+                tree: dock_tree,
+                tree_dirty: false,
             },
             dock_scroll: ScrollHandle::new(),
             selected_message: None,
@@ -2739,6 +2874,13 @@ impl AppView {
         });
         // 侧栏初始数据快照
         view.refresh_sidebar(cx);
+        // 官方文件树的展开/收起与键盘激活（Enter 在文件行上）：业务状态仍是
+        // 唯一事实源——展开集回写 `dock.expanded`，首次展开补载该层；文件行的
+        // 激活走与点击同一个 open 路径。
+        cx.subscribe(&view.dock.tree, |v, _, event: &gpui_base::TreeEvent, cx| {
+            v.dock_tree_event(event, cx)
+        })
+        .detach();
         view
     }
 
@@ -3404,6 +3546,8 @@ impl AppView {
         if changed {
             self.dock.levels.clear();
             self.dock.expanded.clear();
+            // 树要整体重喂（根清空时也得把条目清掉，不能等 dock 打开）
+            self.dock.tree_dirty = true;
         }
         if self.dock.open {
             self.dock_open_root();
@@ -3651,22 +3795,115 @@ impl AppView {
         let Some(root) = self.dock.root.clone() else { return };
         let r = dsh_gpui::list_dir(&root, path);
         self.dock.levels.insert(path.to_string(), r);
+        self.dock.tree_dirty = true;
     }
 
-    /// 目录开合：首次展开时同步列表（本地面无异步 in-flight 代际）。
-    fn dock_toggle_dir(&mut self, path: &str) {
-        if !self.dock.expanded.remove(path) {
-            self.dock.expanded.insert(path.to_string());
-            if !self.dock.levels.contains_key(path) {
-                self.dock_load(path);
+    /// 官方树的事件（`TreeEvent`）。展开集是本仓的状态，展开/收起回写
+    /// `dock.expanded`；首次展开的层在这里补载（本地面同步列表，无异步
+    /// in-flight 代际），载完置脏、下一帧整体重喂——已载入的层在重建条目时
+    /// 就带着子行，官方自己的重排立即生效，不必重喂。`Activated` 是 vendor
+    /// 补的叶子行键盘激活（光标在文件行上按 Enter）：与点击行同一个打开路径。
+    fn dock_tree_event(&mut self, event: &gpui_base::TreeEvent, cx: &mut Context<Self>) {
+        match event {
+            gpui_base::TreeEvent::Expanded(id) => {
+                let path = dock_row_path(id).to_string();
+                self.dock.expanded.insert(path.clone());
+                if !self.dock.levels.contains_key(&path) {
+                    self.dock_load(&path);
+                    cx.notify();
+                }
+            }
+            gpui_base::TreeEvent::Collapsed(id) => {
+                self.dock.expanded.remove(dock_row_path(id));
+            }
+            gpui_base::TreeEvent::Activated(id) => {
+                let (kind, path) = dock_row_id(id);
+                if kind == 'f' {
+                    self.open_file_preview(path.to_string(), cx);
+                    self.refocus_input = true;
+                }
             }
         }
     }
 
-    /// 重载：丢全部层，重问展开中的层（上游 reload 语义）。
+    /// 层级模型 → 官方条目树并整体换入。官方 `set_items` 会清掉选中，
+    /// 按原光标行的 id 放回。行 id 带种类前缀（`d:` 目录 / `f:` 文件 /
+    /// `o:` 既非文件也非目录 / `n:<note>:` 提示行），前缀后是绝对路径；
+    /// Windows 盘符里的 `:` 在前缀之后，按首个 `:` 切分即可。
+    fn dock_sync_tree(&mut self, cx: &mut Context<Self>) {
+        self.dock.tree_dirty = false;
+        let cursor = self
+            .dock
+            .tree
+            .read_with(cx, |t, _| t.selected_item().map(|i| i.id.clone()));
+        let mut items = Vec::new();
+        if let Some(root) = self.dock.root.clone() {
+            self.dock_tree_items(&root, &mut items);
+        }
+        self.dock.tree.update(cx, |t, cx| {
+            t.set_items(items, cx);
+            if let Some(id) = cursor {
+                if let Some(ix) = t.index_of(&id) {
+                    t.set_selected_index(Some(ix), cx);
+                }
+            }
+        });
+    }
+
+    /// 一层目录的条目（含嵌套层）。已载入的层不论展开与否都带上子条目
+    /// ——官方只在展开时才把它们排进可见行，收起再展开就不必重喂。
+    fn dock_tree_items(&self, parent: &str, out: &mut Vec<gpui_base::TreeItem>) {
+        let Some(level) = self.dock.levels.get(parent) else {
+            return;
+        };
+        let note = |variant: &str, text: String| {
+            gpui_base::TreeItem::new(format!("n:{variant}:{parent}"), text).disabled(true)
+        };
+        let level = match level {
+            Ok(l) => l,
+            Err((kind, msg)) => {
+                out.push(note("failed", files_failure_line(*kind, msg)));
+                return;
+            }
+        };
+        // 上游 FileTree `.note`：padding 3px 10px、12px 字
+        if level.entries.is_empty() {
+            out.push(note("empty", "空目录".to_string()));
+        }
+        for e in order_entries(&level.entries) {
+            let path = child_path(parent, &e.name);
+            let item = match e.kind {
+                dsh_gpui::DirEntryKind::Directory => {
+                    let expanded = self.dock.expanded.contains(&path);
+                    let mut children = Vec::new();
+                    self.dock_tree_items(&path, &mut children);
+                    gpui_base::TreeItem::new(format!("d:{path}"), e.name)
+                        .folder(true)
+                        .expanded(expanded)
+                        .children(children)
+                }
+                dsh_gpui::DirEntryKind::File => gpui_base::TreeItem::new(format!("f:{path}"), e.name),
+                // 既非文件也非目录：照实列出、不可开（上游 entry.other）
+                dsh_gpui::DirEntryKind::Other => {
+                    gpui_base::TreeItem::new(format!("o:{path}"), e.name).disabled(true)
+                }
+            };
+            out.push(item);
+        }
+        if level.truncated {
+            out.push(note("truncated", "条目太多，只显示了一部分。".to_string()));
+        }
+    }
+
+    /// 重载：丢全部层，重问根层与展开中的层（上游 reload 语义）。原先只
+    /// 重问展开集——根层不在其中，重载后整棵树是空的，直到切会话。
     fn dock_reload_tree(&mut self) {
         let paths: Vec<String> = self.dock.expanded.iter().cloned().collect();
+        let root = self.dock.root.clone();
         self.dock.levels.clear();
+        if let Some(root) = &root {
+            self.dock_load(root);
+        }
         for p in &paths {
             self.dock_load(p);
         }
@@ -3699,6 +3936,9 @@ impl AppView {
             }
         }
         let pruned = self.dock_prune_vanished();
+        if changed || pruned {
+            self.dock.tree_dirty = true;
+        }
         changed || pruned
     }
 
@@ -3723,9 +3963,9 @@ impl AppView {
     }
 
     /// 文件面板主体：路径头（38px：directory 灰 + name 全墨 + 重载钮）+
-    /// 树体（滚动）。行规格照上游 FilesBody.module.css（行 30px r10、
-    /// 层级步进 18px、note 12px 三级）。外部变更由 5s 轮询就地重载
-    /// （`dock_poll_files_changes`），头部不再有「已在外部变更」条。
+    /// 树体（官方 Tree）。行规格照上游 FilesBody.module.css / FileTree.module.css
+    /// （行 padding 5px 10px、13/1.5、每层缩进 22、note 12px 三级）。外部变更由
+    /// 5s 轮询就地重载（`dock_poll_files_changes`），头部没有「已在外部变更」条。
     fn dock_tree(&self, this: &Entity<AppView>, cx: &App) -> Div {
         let Some(root) = self.dock.root.clone() else {
             // noWorkspace：会话无工作区目录（上游 `.status { padding: 12px 10px }`、
@@ -3804,181 +4044,29 @@ impl AppView {
                     },
                 ),
             );
-        let mut rows: Vec<AnyElement> = Vec::new();
-        self.dock_level_rows(&root, &mut rows, 0, this);
+        // 树体：官方 Tree（虚拟列表、方向键 / Enter、tree / treeitem 语义、
+        // 滚动条与滚动回弹都是官方的），行内容自画（`dock_tree_row`）。上游
+        // `.body`：margin-right 2px、padding 8px 0 8px 8px。
         let body = div()
-            .id("dock-files-list")
             .flex_grow_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .v_flex()
+            .flex()
+            .flex_col()
             .pt(px(8.0))
             .pb(px(8.0))
             .pl(px(8.0))
             .pr(px(2.0))
-            .children(rows);
+            .child(
+                gpui_component::tree::Tree::new(&self.dock.tree, {
+                    let this = this.clone();
+                    move |ix, entry, selected, _, _| dock_tree_row(ix, entry, selected, &this)
+                })
+                // 官方根是 size_full；这里它是弹性列的最后一项，按 flex 量
+                .flex_1()
+                .min_h_0()
+                .w_full(),
+            );
         div().flex_grow_1().min_h_0().v_flex().child(header).child(body)
-    }
-
-    /// 一层目录的行（含嵌套展开层）。未加载的层不渲染（根在打开时必载，
-    /// 其余层在展开时同步载入）。
-    fn dock_level_rows(
-        &self,
-        parent: &str,
-        out: &mut Vec<AnyElement>,
-        depth: usize,
-        this: &Entity<AppView>,
-    ) {
-        let Some(level) = self.dock.levels.get(parent) else {
-            return;
-        };
-        // 上游 FileTree `.note`：padding 3px 10px、12px 字；缩进按层 18
-        let note = |text: String| {
-            use dsh_gpui::ui_metrics as fm;
-            div()
-                .pl(px(fm::FILE_TREE_ROW_PAD_X_PX + depth as f32 * fm::FILE_TREE_INDENT_PX))
-                .pr(px(fm::FILE_TREE_ROW_PAD_X_PX))
-                .py(px(fm::FILE_TREE_NOTE_PAD_Y_PX))
-                .text_size(px(fm::FILE_TREE_NOTE_FONT_PX))
-                .line_height(px(18.0))
-                .text_color(theme::t().text_3)
-                .child(text)
-        };
-        let level = match level {
-            Ok(l) => l,
-            Err((kind, msg)) => {
-                out.push(note(files_failure_line(*kind, msg)).into_any_element());
-                return;
-            }
-        };
-        if level.entries.is_empty() {
-            out.push(note("空目录".into()).into_any_element());
-        }
-        for e in order_entries(&level.entries) {
-            let path = child_path(parent, &e.name);
-            use dsh_gpui::ui_metrics as fm;
-            let indent = px(fm::FILE_TREE_ROW_PAD_X_PX + depth as f32 * fm::FILE_TREE_INDENT_PX);
-            match e.kind {
-                dsh_gpui::DirEntryKind::Directory => {
-                    let expanded = self.dock.expanded.contains(&path);
-                    let t_toggle = this.clone();
-                    let p = path.clone();
-                    out.push(
-                        div()
-                            .id(SharedString::from(format!("dock-file-dir-{path}")))
-                            .flex()
-                            .items_center()
-                            .gap(px(fm::FILE_TREE_ROW_GAP_PX))
-                            .pl(indent)
-                            .pr(px(fm::FILE_TREE_ROW_PAD_X_PX))
-                            .py(px(fm::FILE_TREE_ROW_PAD_Y_PX))
-                            .rounded(px(fm::FILE_TREE_ROW_RADIUS_PX))
-                            .text_size(px(fm::FILE_TREE_FONT_PX))
-                            .line_height(px(fm::FILE_TREE_LEADING_PX))
-                            .text_color(theme::t().text)
-                            .cursor_pointer()
-                            .hover(|st| st.bg(theme::t().hover))
-                            .on_click(move |_, _, cx| {
-                                let p = p.clone();
-                                t_toggle.update(cx, |v, cx| {
-                                    v.dock_toggle_dir(&p);
-                                    cx.notify();
-                                });
-                            })
-                            .child(
-                                Icon::new(if expanded {
-                                    IconName::FolderOpen
-                                } else {
-                                    IconName::FolderClosed
-                                })
-                                .size(px(16.0))
-                                .text_color(theme::t().text_3),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(e.name),
-                            )
-                            .into_any_element(),
-                    );
-                    if expanded {
-                        self.dock_level_rows(&path, out, depth + 1, this);
-                    }
-                }
-                dsh_gpui::DirEntryKind::File => {
-                    let t_open = this.clone();
-                    let p = path.clone();
-                    out.push(
-                        div()
-                            .id(SharedString::from(format!("dock-file-file-{path}")))
-                            .flex()
-                            .items_center()
-                            .gap(px(fm::FILE_TREE_ROW_GAP_PX))
-                            .pl(indent)
-                            .pr(px(fm::FILE_TREE_ROW_PAD_X_PX))
-                            .py(px(fm::FILE_TREE_ROW_PAD_Y_PX))
-                            .rounded(px(fm::FILE_TREE_ROW_RADIUS_PX))
-                            .text_size(px(fm::FILE_TREE_FONT_PX))
-                            .line_height(px(fm::FILE_TREE_LEADING_PX))
-                            .text_color(theme::t().text)
-                            .cursor_pointer()
-                            .hover(|st| st.bg(theme::t().hover))
-                            .on_click(move |_, _, cx| {
-                                let p = p.clone();
-                                t_open.update(cx, |v, cx| {
-                                    v.open_file_preview(p, cx);
-                                });
-                            })
-                            .child(crate::widgets::file_kind_icon(
-                                crate::chat::classify_file_type(&e.name),
-                                16.0,
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(e.name),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                dsh_gpui::DirEntryKind::Other => {
-                    // 既非文件也非目录：照实列出、灰显不可开（上游 entry.other）
-                    out.push(
-                        div()
-                            .flex()
-                            .items_center()
-                            .pl(indent)
-                            .pr(px(fm::FILE_TREE_ROW_PAD_X_PX))
-                            .py(px(fm::FILE_TREE_ROW_PAD_Y_PX))
-                            .rounded(px(fm::FILE_TREE_ROW_RADIUS_PX))
-                            .text_size(px(fm::FILE_TREE_FONT_PX))
-                            .line_height(px(fm::FILE_TREE_LEADING_PX))
-                            .text_color(theme::t().text_3)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(e.name),
-                            )
-                            .into_any_element(),
-                    );
-                }
-            }
-        }
-        if level.truncated {
-            out.push(note("条目太多，只显示了一部分。".into()).into_any_element());
-        }
     }
 
     /// 收敛视图：agent 切到被查看的会话（轮终 / 发送前的安全网）。
@@ -7285,6 +7373,11 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _probe_empty = self.chat.read_with(cx, |c, _| c.is_empty());
+        // 文件树的层级模型变过：整体重喂官方 TreeState（变更点多在无 cx 的
+        // 路径上，统一在这里收敛）
+        if self.dock.tree_dirty {
+            self.dock_sync_tree(cx);
+        }
         // 待发 toast（逻辑路径 set、渲染期发——window 在此才可用）
         for toast in std::mem::take(&mut self.pending_toasts) {
             window.push_notification(toast, cx);
@@ -7292,6 +7385,10 @@ impl Render for AppView {
         if let Some(text) = self.pending_input.take() {
             // 会话草稿换入的输入值（set_value 需 window——渲染期应用）
             self.input.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        if std::mem::take(&mut self.refocus_input) {
+            // 文件树 Enter 打开预览后焦点归还 composer（树已卸载）
+            self.input.update(cx, |state, cx| state.focus(window, cx));
         }
         if let Some(selected) = self.file_mention_selected.take() {
             // @ 文件候选选中：替换末词 @query 为 @path（渲染期 set_value）

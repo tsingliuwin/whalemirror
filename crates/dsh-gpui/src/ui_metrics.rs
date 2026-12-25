@@ -149,6 +149,14 @@ pub const PREVIEW_HEADER_GAP_PX: f32 = 4.0;
 pub const PREVIEW_PATH_MARGIN_R_PX: f32 = 12.0;
 pub const PREVIEW_PATH_FONT_PX: f32 = 12.0;
 pub const PREVIEW_PATH_LEADING_PX: f32 = 18.0;
+// 上游 FilesBody `.tool`（头部的重载 / 搜索钮）：28×28、`--dsw-radius-sm`（R8，
+// 注释虽写 circle、CSS 是 sm）、svg 15、二级字，hover 升一级 + 铺底。
+// noWorkspace 状态行 `.status { padding: 12px 10px }`、`.statusLine` 13px / 1.6。
+pub const FILES_TOOL_SIZE_PX: f32 = 28.0;
+pub const FILES_TOOL_RADIUS_PX: f32 = RADIUS_SM_PX;
+pub const FILES_TOOL_GLYPH_PX: f32 = 15.0;
+pub const FILES_STATUS_FONT_PX: f32 = 13.0;
+pub const FILES_STATUS_LEADING_PX: f32 = 20.8;
 
 // ---- 设置导航激活项填充（上游 design-platform.css 的色彩 token）----
 //
@@ -830,6 +838,14 @@ mod tests {
         assert_eq!(PREVIEW_PATH_MARGIN_R_PX + PREVIEW_HEADER_GAP_PX, 16.0);
         // 路径标签 12px 字（上游 .path font-size: 12px）
         assert_eq!(PREVIEW_PATH_FONT_PX, 12.0);
+        // FilesBody `.tool`：28×28、R8（曾画成圆）、字形 15
+        assert_eq!(FILES_TOOL_SIZE_PX, 28.0);
+        assert_eq!(FILES_TOOL_RADIUS_PX, RADIUS_SM_PX);
+        assert_eq!(FILES_TOOL_RADIUS_PX, 8.0);
+        assert_eq!(FILES_TOOL_GLYPH_PX, 15.0);
+        // noWorkspace 状态行：13px / 1.6
+        assert_eq!(FILES_STATUS_FONT_PX, 13.0);
+        assert_eq!(FILES_STATUS_LEADING_PX, 20.8);
     }
 
     #[test]

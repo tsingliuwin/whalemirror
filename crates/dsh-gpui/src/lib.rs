@@ -588,7 +588,7 @@ pub fn is_image_preview(path: &str) -> bool {
 }
 
 /// 目录层签名（#9 fs watch：检测外部变更）——名字序 + 每项 kind。
-/// 纯函数对比签名即可判层是否变更（轮询泵每 5s 对展开层做一次）。
+/// 纯函数对比签名即可判层是否变更（轮询泵每 5s 对已载层做一次）。
 pub fn dir_level_signature(level: &DirLevel) -> Vec<(String, u8)> {
     level
         .entries
@@ -597,19 +597,48 @@ pub fn dir_level_signature(level: &DirLevel) -> Vec<(String, u8)> {
         .collect()
 }
 
-/// 逐层对比载入形与当前实读形的签名：任一层不同 → 有外部变更。
-pub fn any_level_changed(
-    loaded: &[(String, Vec<(String, u8)>)],
-    current: &[(String, Vec<(String, u8)>)],
-) -> bool {
-    for (path, sig) in current {
-        match loaded.iter().find(|(p, _)| p == path) {
-            Some((_, prev)) if prev == sig => {}
-            _ => return true,
-        }
+/// 一层目录的载入结果（[`list_dir`] 的返回）。
+pub type LevelResult = Result<DirLevel, (FilesErrorKind, String)>;
+
+/// 一层的载入形与当前实读形是否一致（签名逐项相等）。读不了的层与仍读不了
+/// 视为未变——保持原错误行，直到它重新可读；可读 ↔ 不可读的翻转算变化。
+/// 上游 `DirectoryNode` 在 automatic（默认开）下，watch 到事件就重读该层。
+pub fn level_unchanged(loaded: &LevelResult, current: &LevelResult) -> bool {
+    match (loaded, current) {
+        (Ok(a), Ok(b)) => dir_level_signature(a) == dir_level_signature(b),
+        (Err(_), Err(_)) => true,
+        _ => false,
     }
-    // 载入层消失（目录被删/移走）也算变更
-    loaded.len() != current.len()
+}
+
+/// 已展开目录里，父目录列表（须已成功载入）已不再包含的那些——上游重读后
+/// `collapse` 掉消失的子目录（同名文件顶替了目录也算）。层的键是
+/// [`child_path`] 拼出的 `/` 分隔路径；父层还没载入或读不了时不判（无从得知）。
+/// 返回按字典序，便于断言。
+pub fn vanished_expanded(
+    expanded: &std::collections::HashSet<String>,
+    levels: &std::collections::HashMap<String, LevelResult>,
+) -> Vec<String> {
+    let mut gone: Vec<String> = expanded
+        .iter()
+        .filter(|p| {
+            p.rfind('/')
+                .filter(|i| *i > 0)
+                .is_some_and(|i| {
+                    let (parent, name) = (&p[..i], &p[i + 1..]);
+                    match levels.get(parent) {
+                        Some(Ok(level)) => !level
+                            .entries
+                            .iter()
+                            .any(|e| e.name == name && e.kind == DirEntryKind::Directory),
+                        _ => false,
+                    }
+                })
+        })
+        .cloned()
+        .collect();
+    gone.sort();
+    gone
 }
 
 /// 目录列表失败（上游 workspace-file/* 代码）。
@@ -1530,24 +1559,83 @@ mod read_envelope_tests {
 #[cfg(test)]
 mod dir_watch_tests {
     use super::*;
+    use std::collections::{HashMap, HashSet};
 
-    fn sig(entries: &[(&str, u8)]) -> Vec<(String, u8)> {
-        entries.iter().map(|(n, k)| (n.to_string(), *k)).collect()
+    fn entry(name: &str, dir: bool) -> DirEntry {
+        DirEntry {
+            name: name.to_string(),
+            kind: if dir { DirEntryKind::Directory } else { DirEntryKind::File },
+            size: None,
+        }
+    }
+
+    fn level(entries: &[(&str, bool)]) -> LevelResult {
+        Ok(DirLevel {
+            entries: entries.iter().map(|(n, d)| entry(n, *d)).collect(),
+            truncated: false,
+        })
     }
 
     #[test]
     fn level_change_detection_by_signature() {
-        let loaded = vec![("E:/ws".to_string(), sig(&[("a", 1), ("b", 2)]))];
-        let same = vec![("E:/ws".to_string(), sig(&[("a", 1), ("b", 2)]))];
-        assert!(!any_level_changed(&loaded, &same), "identical signature = no change");
-        let added = vec![("E:/ws".to_string(), sig(&[("a", 1), ("b", 2), ("c", 2)]))];
-        assert!(any_level_changed(&loaded, &added), "new file = change");
-        let kind_flip = vec![("E:/ws".to_string(), sig(&[("a", 2), ("b", 2)]))];
-        assert!(any_level_changed(&loaded, &kind_flip), "kind flip = change");
-        let removed = vec![("E:/ws".to_string(), sig(&[("a", 1)]))];
-        assert!(any_level_changed(&loaded, &removed), "deleted entry = change");
-        // 载入层消失（目录被删）也算
-        assert!(any_level_changed(&loaded, &[]));
+        let loaded = level(&[("a", true), ("b.txt", false)]);
+        let same = level(&[("a", true), ("b.txt", false)]);
+        assert!(level_unchanged(&loaded, &same), "identical signature = unchanged");
+        let added = level(&[("a", true), ("b.txt", false), ("c.txt", false)]);
+        assert!(!level_unchanged(&loaded, &added), "new file = change");
+        let kind_flip = level(&[("a", false), ("b.txt", false)]);
+        assert!(!level_unchanged(&loaded, &kind_flip), "kind flip = change");
+        let removed = level(&[("a", true)]);
+        assert!(!level_unchanged(&loaded, &removed), "deleted entry = change");
+        // 文件大小不在签名里：只改内容不算目录层变化
+        let mut resized = level(&[("a", true), ("b.txt", false)]);
+        if let Ok(l) = &mut resized {
+            l.entries[1].size = Some(4096);
+        }
+        assert!(level_unchanged(&loaded, &resized), "content-only edit = unchanged");
+    }
+
+    #[test]
+    fn unreadable_levels_stay_until_they_become_readable() {
+        let err = Err((FilesErrorKind::Unavailable, "busy".to_string()));
+        assert!(level_unchanged(&err, &err), "still unreadable = unchanged");
+        assert!(!level_unchanged(&err, &level(&[])), "became readable = change");
+        assert!(!level_unchanged(&level(&[]), &err), "became unreadable = change");
+    }
+
+    #[test]
+    fn vanished_expanded_directories_are_the_ones_their_parent_no_longer_lists() {
+        let root = "E:/ws";
+        let mut levels = HashMap::new();
+        levels.insert(root.to_string(), level(&[("keep", true), ("flipped", false)]));
+        levels.insert(format!("{root}/keep"), level(&[("nested", true)]));
+        levels.insert(format!("{root}/gone"), level(&[]));
+        levels.insert(format!("{root}/flipped"), level(&[]));
+        let expanded: HashSet<String> = [
+            format!("{root}/keep"),
+            format!("{root}/keep/nested"),
+            format!("{root}/gone"),
+            format!("{root}/flipped"),
+        ]
+        .into_iter()
+        .collect();
+        // 父层已载入：gone 整个消失、flipped 被同名文件顶替 → 都该收起；
+        // keep/nested 的父层 keep 仍列着它 → 不动
+        assert_eq!(
+            vanished_expanded(&expanded, &levels),
+            vec![format!("{root}/flipped"), format!("{root}/gone")]
+        );
+    }
+
+    #[test]
+    fn vanished_expanded_waits_for_an_unread_parent() {
+        let root = "E:/ws";
+        let mut levels = HashMap::new();
+        levels.insert(root.to_string(), Err((FilesErrorKind::Unavailable, "busy".to_string())));
+        let expanded: HashSet<String> = [format!("{root}/a")].into_iter().collect();
+        assert!(vanished_expanded(&expanded, &levels).is_empty(), "unreadable parent = no verdict");
+        levels.remove(root);
+        assert!(vanished_expanded(&expanded, &levels).is_empty(), "unloaded parent = no verdict");
     }
 }
 

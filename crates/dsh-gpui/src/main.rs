@@ -2055,9 +2055,6 @@ pub(crate) struct DockState {
     pub root: Option<String>,
     pub levels: HashMap<String, Result<dsh_gpui::DirLevel, (dsh_gpui::FilesErrorKind, String)>>,
     pub expanded: HashSet<String>,
-    /// 文件树检测到外部变更（mtime 轮询比对层签名；变更条显示，
-    /// 「重新读取」清位重载——上游 dirty/setAutomatic 语义的轮询等价）
-    pub files_stale: bool,
 }
 
 /// 编辑卡模型行草稿（官方 ProviderEditor ModelListEditor 的行态）：
@@ -2722,7 +2719,6 @@ impl AppView {
                 files: Vec::new(),
                 root: None,
                 levels: HashMap::new(),
-            files_stale: false,
                 expanded: HashSet::new(),
             },
             dock_scroll: ScrollHandle::new(),
@@ -3408,7 +3404,6 @@ impl AppView {
         if changed {
             self.dock.levels.clear();
             self.dock.expanded.clear();
-            self.dock.files_stale = false;
         }
         if self.dock.open {
             self.dock_open_root();
@@ -3672,49 +3667,69 @@ impl AppView {
     fn dock_reload_tree(&mut self) {
         let paths: Vec<String> = self.dock.expanded.iter().cloned().collect();
         self.dock.levels.clear();
-        self.dock.files_stale = false;
         for p in &paths {
             self.dock_load(p);
         }
     }
 
-    /// fs watch 检测（#9）：对展开层重读一次，比对层签名——任一变化
-    /// 置 files_stale（变更条显示；上游 dirty 节点的轮询等价）。轮询泵
-    /// 在 dock 打开期间每 5s 调用。
-    fn dock_poll_files_stale(&mut self) {
-        if !self.dock.open || self.dock.files_stale {
-            return;
+    /// fs watch 的轮询等价（#9；上游 `DirectoryNode` 的 automatic 语义）：dock
+    /// 打开期间每 5s 把已载层重读一遍，有变化的层**就地重载**——上游是 watch
+    /// 事件 → dirty → automatic（默认开）下立即重读该层，没有「已在外部变更」
+    /// 提示条。原先置 `files_stale` 等用户点「重新读取」，且那条提示在语法上
+    /// 链进了 28px 的重载钮里，实机只剩一个 ⚠ 字形。返回是否有变动（调用处
+    /// 据此 notify）。
+    fn dock_poll_files_changes(&mut self) -> bool {
+        if !self.dock.open {
+            return false;
         }
-        let Some(root) = self.dock.root.clone() else { return };
-        let loaded: Vec<(String, Vec<(String, u8)>)> = self
-            .dock
-            .levels
-            .iter()
-            .map(|(p, r)| {
-                let sig = r.as_ref().map(dsh_gpui::dir_level_signature).unwrap_or_default();
-                (p.clone(), sig)
-            })
-            .collect();
-        let current: Vec<(String, Vec<(String, u8)>)> = self
-            .dock
-            .levels
-            .keys()
-            .filter_map(|p| {
-                let r = dsh_gpui::list_dir(&root, p).ok()?;
-                Some((p.clone(), dsh_gpui::dir_level_signature(&r)))
-            })
-            .collect();
-        if dsh_gpui::any_level_changed(&loaded, &current) {
-            self.dock.files_stale = true;
+        let Some(root) = self.dock.root.clone() else {
+            return false;
+        };
+        let mut changed = false;
+        for p in self.dock.levels.keys().cloned().collect::<Vec<_>>() {
+            let fresh = dsh_gpui::list_dir(&root, &p);
+            let same = self
+                .dock
+                .levels
+                .get(&p)
+                .is_some_and(|loaded| dsh_gpui::level_unchanged(loaded, &fresh));
+            if !same {
+                self.dock.levels.insert(p, fresh);
+                changed = true;
+            }
+        }
+        let pruned = self.dock_prune_vanished();
+        changed || pruned
+    }
+
+    /// 收起父目录列表里已不存在的展开目录（连同它的后代层）——上游重读后
+    /// `collapse` 掉消失的子目录。判据是纯函数 `vanished_expanded`。
+    fn dock_prune_vanished(&mut self) -> bool {
+        let mut changed = false;
+        loop {
+            let gone = dsh_gpui::vanished_expanded(&self.dock.expanded, &self.dock.levels);
+            if gone.is_empty() {
+                return changed;
+            }
+            for g in gone {
+                let prefix = format!("{g}/");
+                self.dock.levels.retain(|k, _| !k.starts_with(&prefix));
+                self.dock.expanded.retain(|k| !k.starts_with(&prefix));
+                self.dock.levels.remove(&g);
+                self.dock.expanded.remove(&g);
+            }
+            changed = true;
         }
     }
 
     /// 文件面板主体：路径头（38px：directory 灰 + name 全墨 + 重载钮）+
     /// 树体（滚动）。行规格照上游 FilesBody.module.css（行 30px r10、
-    /// 层级步进 18px、note 12px 三级）。
-    fn dock_tree(&self, this: &Entity<AppView>) -> Div {
+    /// 层级步进 18px、note 12px 三级）。外部变更由 5s 轮询就地重载
+    /// （`dock_poll_files_changes`），头部不再有「已在外部变更」条。
+    fn dock_tree(&self, this: &Entity<AppView>, cx: &App) -> Div {
         let Some(root) = self.dock.root.clone() else {
-            // noWorkspace：会话无工作区目录
+            // noWorkspace：会话无工作区目录（上游 `.status { padding: 12px 10px }`、
+            // `.statusLine` 13px / 1.6 二级字）
             return div()
                 .flex_grow_1()
                 .min_h_0()
@@ -3724,8 +3739,8 @@ impl AppView {
                 .py(px(12.0))
                 .child(
                     div()
-                        .text_size(px(theme::FONT_ROW))
-                        .line_height(px(24.0))
+                        .text_size(px(dsh_gpui::ui_metrics::FILES_STATUS_FONT_PX))
+                        .line_height(px(dsh_gpui::ui_metrics::FILES_STATUS_LEADING_PX))
                         .text_color(theme::t().text_2)
                         .child("这个会话没有工作区目录。"),
                 );
@@ -3772,80 +3787,22 @@ impl AppView {
                     ),
             )
             .child(
-                div()
-                    .id("dock-files-reload")
-                    .size(px(28.0))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .text_color(theme::t().text_2)
-                    .cursor_pointer()
-                    .hover(|st| {
-                        st.bg(theme::t().hover)
-                            .text_color(theme::t().text)
-                    })
-                    .on_click(move |_, _, cx| {
+                // 上游 `.tool`：28×28、R8、15px 字形、二级字，hover 升一级 +
+                // 铺底；tooltip「重新读取」在下方、延迟 500ms（原为手搓圆形钮、
+                // 无 tooltip；上游 tooltip 还带刷新快捷键 chip，本仓未绑定该快捷键）
+                svg_tool_btn(
+                    "dock-files-reload",
+                    "icons/refresh.svg",
+                    dsh_gpui::ui_metrics::FILES_TOOL_GLYPH_PX,
+                    "重新读取",
+                    cx,
+                    move |_, _, cx| {
                         t_reload.update(cx, |v, cx| {
                             v.dock_reload_tree();
                             cx.notify();
                         });
-                    })
-            // #9 fs watch 变更条（上游 dirty 节点 + reload=「重新读取」）：
-            // mtime 轮询检出外部变更时显示，点击重载清位
-            .when(self.dock.files_stale, |col| {
-                let t = this.clone();
-                col.child(
-                    div()
-                        .id("dock-files-stale")
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .px(px(10.0))
-                        .h(px(30.0))
-                        .mt(px(4.0))
-                        .rounded(px(8.0))
-                        .bg(theme::t().hover)
-                        .cursor_pointer()
-                        .hover(|st| st.bg(theme::t().active))
-                        .on_click(move |_, _, cx| {
-                            t.update(cx, |v, cx| {
-                                v.dock_reload_tree();
-                                cx.notify();
-                            });
-                        })
-                        .child(
-                            Icon::new(IconName::TriangleAlert)
-                                .size(px(14.0))
-                                .text_color(theme::t().caption),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(theme::FONT_TAB))
-                                .line_height(px(theme::FONT_ROW_LEADING))
-                                .text_color(theme::t().text_2)
-                                .child("目录已在外部变更"),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(theme::FONT_TAB))
-                                .line_height(px(theme::FONT_ROW_LEADING))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::t().text)
-                                .child("重新读取"),
-                        ),
-                )
-            })
-                    .child(
-                        svg()
-                            .path("icons/refresh.svg")
-                            .size(px(15.0))
-                            .text_color(theme::t().text_2),
-                    ),
+                    },
+                ),
             );
         let mut rows: Vec<AnyElement> = Vec::new();
         self.dock_level_rows(&root, &mut rows, 0, this);
@@ -10953,8 +10910,8 @@ impl AppView {
                 },
             ));
         let body: AnyElement = match self.dock.tabs.get(self.dock.active) {
-            Some(DockTab::Files) => self.dock_tree(&this).into_any_element(),
-            Some(DockTab::File(fi)) => self.dock_preview(*fi, &this).into_any_element(),
+            Some(DockTab::Files) => self.dock_tree(&this, cx).into_any_element(),
+            Some(DockTab::File(fi)) => self.dock_preview(*fi, &this, cx).into_any_element(),
             None => div().flex_grow_1().min_h_0().into_any_element(),
         };
         div()
@@ -10977,7 +10934,7 @@ impl AppView {
         div().flex_grow_1().min_h_0().v_flex().child(header).child(body)
     }
 
-    fn dock_preview(&self, fi: usize, this: &Entity<AppView>) -> Div {
+    fn dock_preview(&self, fi: usize, this: &Entity<AppView>, cx: &App) -> Div {
         let Some(f) = self.dock.files.get(fi) else {
             return div().flex_grow_1().min_h_0();
         };
@@ -11032,57 +10989,31 @@ impl AppView {
                     ),
             )
             .child(
-                div()
-                    .id(SharedString::from(format!("dock-wrap-{fi}")))
-                    .size(px(28.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .map(|d| {
-                        if wrap_on {
-                            d.bg(theme::t().hover).text_color(theme::t().text)
-                        } else {
-                            d.text_color(theme::t().text_2)
-                        }
-                    })
-                    .cursor_pointer()
-                    .hover(|st| st.bg(theme::t().hover).text_color(theme::t().text))
-                    .tooltip(tip(if wrap_on { "取消换行" } else { "自动换行" }))
-                    .on_click(move |_, window, cx| {
+                // 自动换行开关：web `aria-pressed`、tooltip 命名动作（「取消换行」/
+                // 「自动换行」），按下态**不带底**（只有隐藏的自动刷新钮有）；
+                // 字形随状态互换。原为手搓圆形钮、换行开启时常驻灰底。
+                svg_tool_btn(
+                    SharedString::from(format!("dock-wrap-{fi}")),
+                    if wrap_on { "icons/nowrap.svg" } else { "icons/wrap.svg" },
+                    dsh_gpui::ui_metrics::FILES_TOOL_GLYPH_PX,
+                    if wrap_on { "取消换行" } else { "自动换行" },
+                    cx,
+                    move |_, window, cx| {
                         t_wrap.update(cx, |v, cx| v.preview_toggle_wrap(window, cx));
-                    })
-                    .child(
-                        svg()
-                            .path(if wrap_on { "icons/wrap.svg" } else { "icons/nowrap.svg" })
-                            .size(px(15.0))
-                            .text_color(theme::t().text_2),
-                    ),
+                    },
+                )
+                .toggled(wrap_on),
             )
-            .child(
-                div()
-                    .id(SharedString::from(format!("dock-reload-{fi}")))
-                    .size(px(28.0))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .text_color(theme::t().text_2)
-                    .cursor_pointer()
-                    .hover(|st| st.bg(theme::t().hover).text_color(theme::t().text))
-                    .tooltip(tip("重新读取文件"))
-                    .on_click(move |_, _, cx| {
-                        t_reload.update(cx, |v, cx| v.preview_reload(cx));
-                    })
-                    .child(
-                        svg()
-                            .path("icons/refresh.svg")
-                            .size(px(15.0))
-                            .text_color(theme::t().text_2),
-                    ),
-            );
+            .child(svg_tool_btn(
+                SharedString::from(format!("dock-reload-{fi}")),
+                "icons/refresh.svg",
+                dsh_gpui::ui_metrics::FILES_TOOL_GLYPH_PX,
+                "重新读取文件",
+                cx,
+                move |_, _, cx| {
+                    t_reload.update(cx, |v, cx| v.preview_reload(cx));
+                },
+            ));
         // pdf 预览体：GPUI 无 canvas/pdfjs 渲染面——明示能力边界行
         //（上游 watch-unsupported 同语义）。头部（路径+wrap/重载钮）保留。
         if dsh_gpui::is_pdf_preview(&f.path) {
@@ -13631,16 +13562,15 @@ fn main() {
                 })
                 .detach();
 
-                // #9 fs watch 轮询泵：dock 打开期间每 5s 对展开层做一次
-                // 签名比对（上游 watch→dirty 的轮询等价；面板关闭/已置
-                // stale 时方法自空转）
+                // #9 fs watch 轮询泵：dock 打开期间每 5s 把已载层重读一遍，
+                // 有变化的层就地重载（上游 watch → dirty → automatic 重读的
+                // 轮询等价；面板关闭时方法自空转）
                 let poll_view = app.clone();
                 cx.spawn(async move |cx| {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                         let _ = cx.update_entity(&poll_view, |v: &mut AppView, cx| {
-                            v.dock_poll_files_stale();
-                            if v.dock.files_stale {
+                            if v.dock_poll_files_changes() {
                                 cx.notify();
                             }
                         });

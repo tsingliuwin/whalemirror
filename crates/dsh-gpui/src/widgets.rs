@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
-use gpui_component::{tooltip::Tooltip, Icon, IconName, Sizable as _, Size, StyledExt};
+use gpui_component::{tooltip::Tooltip, Icon, IconName, Placement, Sizable as _, Size, StyledExt};
 use gpui_base::text::{TextView, TextViewStyle};
 
 use crate::theme;
@@ -343,6 +343,33 @@ pub(crate) fn svg_icon_btn(
         .cursor_pointer()
         .tooltip(tooltip)
         .on_click(on_click)
+}
+
+/// 头部工具钮（上游 FilesBody `.tool`：28×28、R8、二级字，hover 升一级 +
+/// 铺底；tooltip 在下方、延迟 500ms）。字形是自有资产且尺寸不在官方档位里
+/// （15px）——走子元素，并清掉官方给带子元素按钮的左右内距；子元素不设
+/// 字色，随按钮的前景（含 hover 升色）走。
+pub(crate) fn svg_tool_btn(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    glyph: f32,
+    tooltip: &'static str,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let tk = theme::t();
+    Button::new(id)
+        .custom(crate::kit::quiet_hover_fg(cx, tk.text_2, tk.text))
+        .size(px(dsh_gpui::ui_metrics::ICON_BUTTON_SIZE_PX))
+        .flex_none()
+        .p_0()
+        .rounded(px(dsh_gpui::ui_metrics::RADIUS_SM_PX))
+        .cursor_pointer()
+        .tooltip(tooltip)
+        .tooltip_placement(Placement::Bottom)
+        .tooltip_show_delay(std::time::Duration::from_millis(500))
+        .on_click(on_click)
+        .child(Icon::default().path(icon_path).size(px(glyph)))
 }
 
 /// 折叠栏 36×36 图标钮（web rail `.collapsed .iconButton`：36×36、R12，一级字）。

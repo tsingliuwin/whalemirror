@@ -5,9 +5,12 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::{Disableable, Side, checkbox::Checkbox};
+use gpui_component::{Disableable, Side, Sizable as _, Size, checkbox::Checkbox};
+// 根上的 `Collapsible` 同时是 gpui_base 的 trait 名（类型位置会被 trait 遮住），
+// 门面结构体要走模块路径取。
+use gpui_component::collapsible::Collapsible;
 use gpui_component::switch::Switch;
 use gpui_component::{Icon, IconName, StyledExt, input::{Input, InputState}};
 
@@ -64,73 +67,57 @@ pub(crate) fn settings_panel(
                 // 上游 `.navList { gap: 4px }`（曾写 8）
                 .v_flex()
                 .gap(px(dsh_gpui::ui_metrics::SETTINGS_NAV_GAP_PX))
-                .child(nav_cell("set-nav-general", IconName::Settings, "通用设置", app.settings_tab == SettingsTab::General, {
+                .child(nav_cell("set-nav-general", IconName::Settings, "通用设置", app.settings_tab == SettingsTab::General, cx, {
                     let t = this.clone();
                     move |_, _, cx| t.update(cx, |v, cx| { v.settings_tab = SettingsTab::General; cx.notify(); })
                 }))
-                .child(nav_cell("set-nav-models", IconName::Bot, "模型", app.settings_tab == SettingsTab::Models, {
+                .child(nav_cell("set-nav-models", IconName::Bot, "模型", app.settings_tab == SettingsTab::Models, cx, {
                     let t = this.clone();
                     move |_, _, cx| t.update(cx, |v, cx| { v.settings_tab = SettingsTab::Models; cx.notify(); })
                 }))
-                .child(nav_cell("set-nav-plugins", IconName::Palette, "插件", app.settings_tab == SettingsTab::Plugins, {
+                .child(nav_cell("set-nav-plugins", IconName::Palette, "插件", app.settings_tab == SettingsTab::Plugins, cx, {
                     let t = this.clone();
                     move |_, _, cx| t.update(cx, |v, cx| { v.settings_tab = SettingsTab::Plugins; cx.notify(); })
                 }))
-                .child(nav_cell("set-nav-presets", IconName::SquareTerminal, "Agent 预设", app.settings_tab == SettingsTab::Presets, {
+                .child(nav_cell("set-nav-presets", IconName::SquareTerminal, "Agent 预设", app.settings_tab == SettingsTab::Presets, cx, {
                     let t = this.clone();
                     move |_, _, cx| t.update(cx, |v, cx| { v.settings_tab = SettingsTab::Presets; cx.notify(); })
                 })),
         );
 
-    // 头（web .header：54px、pad(20,14,8,10)、右侧动作）
-    let t_open = this.clone();
+    // 头（web .header：h54、pad(20,14,8,10)、右侧动作组）
     let header = div()
         .flex_none()
-        .h(px(54.0))
+        .h(px(sm::SETTINGS_HEADER_H_PX))
         .flex()
         .items_center()
-        .pt_5()
-        .pb_2()
-        .pl(px(10.0))
-        .pr(px(14.0))
+        .pt(px(sm::SETTINGS_HEADER_PAD_TOP_PX))
+        .pb(px(sm::SETTINGS_HEADER_PAD_BOTTOM_PX))
+        .pl(px(sm::SETTINGS_HEADER_PAD_L_PX))
+        .pr(px(sm::SETTINGS_HEADER_PAD_R_PX))
         .child(div().flex_1())
+        // `settings.action` 槽（SettingsDocumentAction）：
+        // `<Button variant="outline" size="sm">`——官方 `Button` 的 outline / sm 档
+        .child(compact_action_button("set-open-config", "打开配置文件", false, cx, |_, _, _| {
+            // 直接打开 settings.yaml（系统默认关联程序）
+            crate::open_settings_file();
+        }))
         .child(
-            div()
-                .id("set-open-config")
-                .h(px(28.0))
-                .px_3()
-                .flex()
-                .items_center()
-                .rounded(px(14.0))
-                .text_size(px(theme::FONT_TAB))
-                .line_height(px(20.0))
-                .text_color(tk.text_2)
+            // 上游 SettingsRoot `.close`：28px + `--dsw-radius-sm` = R8（曾画成圆）、
+            // 一级字、hover 铺底；文字只给无障碍（`.hiddenLabel`）
+            Button::new("set-close")
+                .custom(kit::quiet(cx, tk.text))
+                .icon(IconName::Close)
+                .with_size(Size::Small)
+                .size(px(sm::SETTINGS_CLOSE_SIZE_PX))
+                .flex_none()
+                .ml(px(sm::SETTINGS_HEADER_GAP_PX))
+                .rounded(px(sm::SETTINGS_CLOSE_RADIUS_PX))
                 .cursor_pointer()
-                .hover(|s| s.bg(tk.hover))
-                .on_click(move |_, _, _cx| {
-                    // 直接打开 settings.yaml（系统默认关联程序）
-                    crate::open_settings_file();
-                    let _ = &t_open;
-                })
-                .child("打开配置文件"),
-        )
-        .child(
-            div()
-                .id("set-close")
-                .size(px(28.0))
-                .ml_2()
-                .flex()
-                .items_center()
-                .justify_center()
-                // 上游 SettingsRoot `.close`：28px + `--dsw-radius-sm` = R8（曾画成圆）
-                .rounded(px(dsh_gpui::ui_metrics::ICON_BUTTON_RADIUS_PX))
-                .text_color(tk.text)
-                .cursor_pointer()
-                .hover(|s| s.bg(tk.hover))
+                .accessibility_label("关闭")
                 .on_click(move |_, _, cx| {
                     t_close.update(cx, |v, cx| { v.settings_open = false; cx.notify(); });
-                })
-                .child(Icon::new(IconName::Close).size(px(14.0))),
+                }),
         );
 
     // 内容区（web .options：pad(0,24,24,24)、滚动）
@@ -197,39 +184,59 @@ pub(crate) fn delete_confirm_body(app: &AppView, _this: &Entity<AppView>, cx: &A
         .into_any_element()
 }
 
-/// 导航格（web .navCell：40px、r12、pad(9,16,9,12)、14/22、active 填充）。
+/// 导航格（web `.navCell`：`<nav>` 里的 `<button>`，40 高、R12、pad(9,16,9,12)、
+/// gap 8、14/22 一级字；active 填 sidebar-nav-item-active、图标取强调色，hover
+/// 铺底）。官方 `Button` 承担 hover / active / 焦点环 / 无障碍名——web 这里是
+/// nav 里的普通按钮（`aria-current`，Tab 逐格走、没有方向键漫游），**不是
+/// tablist**，所以不套 `Tabs`。选中格不给 hover 底：`.navCell.active` 声明在
+/// `:hover` 之后且同特异度，选中填充不被 hover 冲掉。
 fn nav_cell(
     id: &'static str,
     icon: IconName,
     label: &'static str,
     active: bool,
+    cx: &App,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> Button {
     use dsh_gpui::ui_metrics as fm;
     let tk = theme::t();
-    div()
-        .id(id)
-        // 上游 `.navCell`：高 40、R12、pad(9,16,9,12)、14px/400 lh22
+    Button::new(id)
+        .custom(if active {
+            ButtonCustomVariant::new(cx).foreground(tk.text.into())
+        } else {
+            kit::quiet(cx, tk.text)
+        })
         .h(px(fm::SETTINGS_NAV_CELL_H_PX))
-        .flex()
-        .items_center()
-        .gap_2()
+        .flex_none()
         .pl(px(fm::SETTINGS_NAV_CELL_PAD_L_PX))
         .pr(px(fm::SETTINGS_NAV_CELL_PAD_R_PX))
         .py(px(fm::SETTINGS_NAV_CELL_PAD_Y_PX))
         .rounded(px(fm::SETTINGS_NAV_CELL_RADIUS_PX))
-        .text_size(px(fm::SETTINGS_NAV_CELL_FONT_PX))
-        .line_height(px(fm::SETTINGS_NAV_CELL_LEADING_PX))
-        .text_color(tk.text)
-        // 上游 .navCell.active 用 --dsw-specific-sidebar-nav-item-active
-        // （亮 bluish-100 / 暗 bluish-750），与 hover 一档分离；曾借 elevated，
-        // 亮色下比上游浅一档、与 hover 几乎不可分。
-        .map(|d| if active { d.bg(tk.nav_active) } else { d })
-        .when(!active, |d| d.hover(|s| s.bg(tk.hover)))
         .cursor_pointer()
+        .when(active, |b| b.bg(tk.nav_active))
         .on_click(on_click)
-        .child(Icon::new(icon).size(px(16.0)).text_color(if active { tk.accent } else { tk.text_2 }))
-        .child(label)
+        // 官方内容容器居中排：左对齐与 8px 图文间距靠一个撑满的子元素
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(fm::SETTINGS_NAV_CELL_GAP_PX))
+                .child(
+                    Icon::new(icon)
+                        .size(px(fm::SETTINGS_NAV_ICON_PX))
+                        .text_color(if active { tk.accent } else { tk.text_2 }),
+                )
+                // `.navLabel`：flex 1、单行省略
+                .child(
+                    kit::label(label, fm::SETTINGS_NAV_CELL_FONT_PX, fm::SETTINGS_NAV_CELL_LEADING_PX)
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis(),
+                ),
+        )
 }
 
 /// 设置行（web 通用页行：label + 说明 + 右控件，行间 l2 发丝线）。
@@ -505,7 +512,7 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
         .child(settings_row(
             "Agent 预设",
             "对此后新建的会话生效。运行中的会话保持它开始时的预设。",
-            preset_chip(app, &this),
+            preset_chip(app, &this, cx),
             false,
         ))
         .child(settings_row(
@@ -565,35 +572,46 @@ fn general_page(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
         })
 }
 
-/// select 形态的选项 chip（web InputBar .select：h28 r8、13/20 medium
-/// secondary、右 12px chevron、透明底 hover 白 8%）。当前版本对应系统
-/// 只有单一模式，chip 为静态展示。
-fn select_chip(id: &'static str, label: &'static str) -> Stateful<Div> {
+/// select 形态的选项 chip（web InputBar `.select`：h28、R8、pad(0,4,0,8)、
+/// 13/20/500 二级字、右侧 12px chevron、透明底 hover 铺底、字色不变）。当前
+/// 版本对应系统只有单一模式，chip 为静态展示。官方 `Button` 承担 hover / 焦点环。
+fn select_chip(id: &'static str, label: &'static str, cx: &App) -> Button {
+    use dsh_gpui::ui_metrics as m;
     let tk = theme::t();
-    div()
-        .id(id)
-        .h(px(28.0))
-        .px(px(8.0))
-        .flex()
-        .items_center()
-        .gap_1()
-        .rounded(px(8.0))
-        .text_size(px(theme::FONT_TAB))
-        .line_height(px(20.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(tk.text_2)
-        .hover(|s| s.bg(tk.hover))
-        .child(label)
-        .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.caption))
+    Button::new(id)
+        .custom(kit::quiet(cx, tk.text_2))
+        .h(px(m::SELECT_CHIP_H_PX))
+        .flex_none()
+        .pl(px(m::SELECT_CHIP_PAD_L_PX))
+        .pr(px(m::SELECT_CHIP_PAD_R_PX))
+        .rounded(px(m::SELECT_CHIP_RADIUS_PX))
+        .cursor_pointer()
+        // chevron 贴右 4：文字与图标包成一个子元素，间距 4
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_none()
+                .gap(px(m::SELECT_CHIP_GAP_PX))
+                .child(
+                    kit::label(label, m::SELECT_CHIP_FONT_PX, m::SELECT_CHIP_LEADING_PX)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(px(m::SELECT_CHIP_CHEVRON_PX))
+                        .text_color(tk.caption),
+                ),
+        )
 }
 
 /// 通用页的 Agent 预设 chip：显示当前默认预设名，点击跳预设页选择。
-fn preset_chip(app: &AppView, this: &Entity<AppView>) -> Stateful<Div> {
+fn preset_chip(app: &AppView, this: &Entity<AppView>, cx: &App) -> Button {
     let label = dsh_gpui::agent_presets::preset_by_id(&app.settings.agent_preset)
         .map(|p| p.name)
         .unwrap_or("标准模式");
     let t = this.clone();
-    select_chip("set-preset", label).on_click(move |_, _, cx| {
+    select_chip("set-preset", label, cx).on_click(move |_, _, cx| {
         t.update(cx, |v, cx| {
             v.settings_tab = crate::SettingsTab::Presets;
             cx.notify();
@@ -1123,67 +1141,22 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                 "edit-customized",
                 "自定义设置",
                 app.edit_customized_open,
+                // `.foldBody`：flex column、gap 12（与头行的 12 由折叠区自己给）
                 div()
                     .v_flex()
-                    .gap(px(12.0))
-                    .pt_3()
+                    .gap(px(dsh_gpui::ui_metrics::SETTINGS_FOLD_GAP_PX))
                     .when(id != "deepseek", |d| {
                         d.child(field("显示名称", Input::new(&app.edit_name_input).w_full()))
                     })
                     .child(field("API 地址", Input::new(&app.edit_base).w_full()))
-                    // API 协议（官方 ProviderEditor 蓝本：四协议，值存 wire 标识。适配器
-                    // 未实现的两项标「适配器在建」并禁用——不放假选项）。触发器与
-                    // 菜单走官方 Button.dropdown_menu + PopupMenu（点外 / Esc /
-                    // 键盘导航归官方）；web 这里是原生 <select>，没有卡规格，
-                    // 外观沿用本仓既有的字段行（kit::MenuRow::Field）
                     .when(id != "deepseek", |d| {
-                        let tk = theme::t();
-                        let current = app.edit_protocol;
                         let t_item = this.clone();
-                        let proto_field = Button::new("edit-protocol")
-                            .custom(kit::outlined(cx, tk.text, tk.border_l4))
-                            .w_full()
-                            .h(px(32.0))
-                            .px(px(10.0))
-                            .rounded(px(8.0))
-                            .border(px(0.5))
-                            .border_color(tk.border_l4)
-                            .bg(tk.layer1)
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(theme::FONT_ROW))
-                                    .line_height(px(22.0))
-                                    .child(crate::protocol_label(current)),
-                            )
-                            .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.text_3))
-                            .dropdown_menu(move |menu, _, _| {
-                                let entries: &[(&'static str, &'static str, bool)] = &[
-                                    ("openai-completions", "OpenAI Chat Completions", true),
-                                    ("openai-responses", "OpenAI Responses（适配器在建）", false),
-                                    ("anthropic-messages", "Anthropic Messages", true),
-                                    ("google-generative-ai", "Google Gemini（适配器在建）", false),
-                                ];
-                                let mut menu = kit::MenuRow::Field.menu(menu).check_side(Side::Right);
-                                for (wire, label, supported) in entries {
-                                    let t_item = t_item.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(*label)
-                                            .checked(current == *wire)
-                                            .disabled(!supported)
-                                            .on_click(move |_, _, cx| {
-                                                t_item.update(cx, |v, cx| v.edit_pick_protocol(wire, cx));
-                                            }),
-                                    );
-                                }
-                                menu
-                            });
-                        d.child(field("API 协议", proto_field))
+                        d.child(field(
+                            "API 协议",
+                            protocol_dropdown("edit-protocol", app.edit_protocol, cx, move |wire, cx| {
+                                t_item.update(cx, |v, cx| v.edit_pick_protocol(wire, cx));
+                            }),
+                        ))
                     })
                     // 模型目录：头行（状态 + 获取可用模型）+ 行编辑池 + 添加钮
                     .child(
@@ -1408,6 +1381,7 @@ fn edit_card(app: &AppView, this: &Entity<AppView>, id: &str, name: &str, cx: &A
                         }),
                         |d, (_, message)| d.child(fetch_error_line(&message)),
                     ),
+                cx,
                 {
                     let t = this.clone();
                     move |cx: &mut App| {
@@ -1455,6 +1429,13 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
         .collect();
     let pick = candidates.iter().position(|i| *i == app.adopt_pick).map(|p| candidates[p]).unwrap_or(0);
     let entry = &PROVIDER_CATALOG[pick];
+    // 目录项没有内置默认模型时（多数项 model 为空）如实说明下一步——原先照拼
+    // 「正在使用适配器默认模型（）」，括号里是空的
+    let adopt_models_hint: SharedString = if entry.model.is_empty() {
+        "该提供方未内置默认模型：保存后在其编辑卡里填写 API 地址，再「获取可用模型」或手动添加".into()
+    } else {
+        format!("正在使用适配器默认模型（{}）", entry.model).into()
+    };
 
     // 提供方选择（web <select class="input selectInput">：240px、h32、r8、l2 描边、
     // layer-1 底、14/22、右侧 12px chevron #81858C）。触发器与选项列表走官方
@@ -1530,8 +1511,7 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
                 app.adopt_customized_open,
                 div()
                     .v_flex()
-                    .gap(px(12.0))
-                    .pt_3()
+                    .gap(px(dsh_gpui::ui_metrics::SETTINGS_FOLD_GAP_PX))
                     .child(field("API 地址", Input::new(&app.adopt_base).w_full()))
                     .child(
                         div()
@@ -1545,8 +1525,9 @@ fn adopt_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
                                     .text_color(tk.text_2)
                                     .child("模型目录"),
                             )
-                            .child(hint(&format!("正在使用适配器默认模型（{}）", entry.model))),
+                            .child(hint(&adopt_models_hint)),
                     ),
+                cx,
                 {
                     let t = this.clone();
                     move |cx: &mut App| {
@@ -1687,7 +1668,14 @@ fn declare_card(app: &AppView, this: &Entity<AppView>, cx: &App) -> Div {
         )
         .child(field("显示名称", Input::new(&app.dc_name).w_full()))
         .child(field("API 地址", Input::new(&app.dc_base).w_full()))
-        .child(field("API 协议", protocol_field("openai")))
+        // API 协议（web CustomProviderCard 创建时即可选；原先是恒 openai 的静态假字段）
+        .child(field(
+            "API 协议",
+            protocol_dropdown("dc-protocol", app.dc_protocol, cx, {
+                let t_dc = this.clone();
+                move |wire, cx| t_dc.update(cx, |v, cx| v.declare_pick_protocol(wire, cx))
+            }),
+        ))
         .child(field("API 密钥", Input::new(&app.dc_key).w_full()))
         // 模型目录
                 .child(
@@ -1829,52 +1817,129 @@ fn hint(text: &str) -> Div {
         .child(text.to_string())
 }
 
-/// 协议字段（web select：右侧 12px chevron 的胶囊框，恒 openai）。
-fn protocol_field(value: &'static str) -> Div {
+/// API 协议字段（web ProviderEditor / CustomProviderCard 的 `<select class="input
+/// selectInput">`：编辑卡与「添加自定义提供方」卡共用——四协议，值存 wire 标识；
+/// 适配器未实现的两项标「适配器在建」并禁用，不放假选项）。触发器与菜单走官方
+/// `Button.dropdown_menu` + `PopupMenu`（点外 / Esc / 键盘导航归官方）；web 是
+/// 原生 select，没有卡规格，外观沿用本仓既有的字段行（`kit::MenuRow::Field`）。
+fn protocol_dropdown(
+    id: &'static str,
+    current: &'static str,
+    cx: &App,
+    on_pick: impl Fn(&'static str, &mut App) + Clone + 'static,
+) -> impl IntoElement {
     let tk = theme::t();
-    div()
-        .w(px(240.0))
+    Button::new(id)
+        .custom(kit::outlined(cx, tk.text, tk.border_l4))
+        .w_full()
         .h(px(32.0))
-        .flex()
-        .items_center()
-        .justify_between()
         .px(px(10.0))
         .rounded(px(8.0))
-        // web Input 原语（alpha.4）：0.5px，色阶 l2→l4
         .border(px(0.5))
         .border_color(tk.border_l4)
         .bg(tk.layer1)
-        .text_size(px(theme::FONT_ROW))
-        .line_height(px(22.0))
-        .text_color(tk.text)
-        .child(value)
-        .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.caption))
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(theme::FONT_ROW))
+                .line_height(px(22.0))
+                .child(crate::protocol_label(current)),
+        )
+        .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.text_3))
+        .dropdown_menu(move |menu, _, _| {
+            let entries: &[(&'static str, &'static str, bool)] = &[
+                ("openai-completions", "OpenAI Chat Completions", true),
+                ("openai-responses", "OpenAI Responses（适配器在建）", false),
+                ("anthropic-messages", "Anthropic Messages", true),
+                ("google-generative-ai", "Google Gemini（适配器在建）", false),
+            ];
+            let mut menu = kit::MenuRow::Field.menu(menu).check_side(Side::Right);
+            for (wire, label, supported) in entries {
+                let on_pick = on_pick.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(*label)
+                        .checked(current == *wire)
+                        .disabled(!supported)
+                        .on_click(move |_, _, cx| on_pick(wire, cx)),
+                );
+            }
+            menu
+        })
 }
 
-/// 折叠区（web details.customized：summary 12/18 wt500 secondary + 旋转 chevron）。
-fn disclosure(id: &'static str, label: &'static str, open: bool, body: Div, on_toggle: impl Fn(&mut App) + 'static) -> Div {
+/// 折叠区（web `FoldSection`：`.fold` 顶线 0.5px l2 + 上内距 12 + gap 12；头行
+/// `.foldHead` 最小高 28，触发器 `.foldToggle` 是 13/20/500 一级字的按钮——
+/// chevron 在标题**之后**、ml −4、pad(2,2,2,4)、gap 2、R8、hover 铺底；本体
+/// `.foldBody` gap 12，折叠时不挂载（`hidden`）。触发器走官方 `Button`
+/// （`aria-expanded`、焦点环、hover），开合归官方 `Collapsible`——不给
+/// `motion_id`：web 没有展开动画，收起即卸载；草稿在各 `InputState` 实体里，
+/// 不随本体卸载丢失。
+fn disclosure(
+    id: &'static str,
+    label: &'static str,
+    open: bool,
+    body: Div,
+    cx: &App,
+    on_toggle: impl Fn(&mut App) + 'static,
+) -> Div {
+    use dsh_gpui::ui_metrics as m;
     let tk = theme::t();
-    let mut col = div().v_flex().child(
-        div()
-            .id(id)
+    div()
+        .flex_none()
+        .pt(px(m::SETTINGS_FOLD_PAD_TOP_PX))
+        .border_t(px(m::SETTINGS_FOLD_RULE_PX))
+        .border_color(tk.border_l2)
+        .child(
+            Collapsible::new()
+                .open(open)
+                .gap(px(m::SETTINGS_FOLD_GAP_PX))
+                .child(
+                    div()
                         .flex()
-            .items_center()
-            .gap(px(6.0))
-            .px_1()
-            .text_size(px(theme::FONT_CAPTION))
-            .line_height(px(theme::FONT_CAPTION_LEADING))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(tk.text_2)
-            .cursor_pointer()
-            .hover(|s| s.text_color(tk.text))
-            .on_click(move |_, _, cx| on_toggle(cx))
-            .child(if open { "▾" } else { "▸" })
-            .child(label),
-    );
-    if open {
-        col = col.child(body);
-    }
-    col
+                        .items_center()
+                        .min_h(px(m::SETTINGS_FOLD_HEAD_MIN_H_PX))
+                        .child(
+                            Button::new(id)
+                                .custom(kit::quiet(cx, tk.text))
+                                .flex_none()
+                                .h(px(m::SETTINGS_FOLD_TOGGLE_H_PX))
+                                .ml(px(m::SETTINGS_FOLD_TOGGLE_MARGIN_LEFT_PX))
+                                .py(px(m::SETTINGS_FOLD_TOGGLE_PAD_Y_PX))
+                                .pl(px(m::SETTINGS_FOLD_TOGGLE_PAD_L_PX))
+                                .pr(px(m::SETTINGS_FOLD_TOGGLE_PAD_R_PX))
+                                .rounded(px(m::SETTINGS_FOLD_TOGGLE_RADIUS_PX))
+                                .cursor_pointer()
+                                .aria_expanded(open)
+                                .on_click(move |_, _, cx| on_toggle(cx))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .flex_none()
+                                        .gap(px(m::SETTINGS_FOLD_TOGGLE_GAP_PX))
+                                        .child(
+                                            kit::label(
+                                                label,
+                                                m::SETTINGS_FOLD_TOGGLE_FONT_PX,
+                                                m::SETTINGS_FOLD_TOGGLE_LEADING_PX,
+                                            )
+                                            .font_weight(FontWeight::MEDIUM),
+                                        )
+                                        .child(
+                                            Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                                                .size(px(m::SETTINGS_FOLD_CHEVRON_PX))
+                                                .text_color(tk.text),
+                                        ),
+                                ),
+                        ),
+                )
+                .content(body),
+        )
 }
 
 /// h36 r12 动作按钮（web .primaryButton/.secondaryButton）——官方 `Button`

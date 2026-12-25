@@ -2299,6 +2299,9 @@ pub(crate) struct AppView {
     edit_name_input: Entity<InputState>,
     /// 编辑卡 API 协议（wire 标识；官方 dropdown_menu 选择，开合态归官方 Popover）。
     edit_protocol: &'static str,
+    /// 「添加自定义提供方」卡的 API 协议（web CustomProviderCard 创建时可选；
+    /// 此前创建恒写 openai-completions，只能建完再进编辑卡改）。
+    dc_protocol: &'static str,
     /// 挂起的 fallback 标题（session_id → 标题文本）：首条 user 消息
     /// **落盘后**由漏斗补写（官方日志形态：user/message 先行、session/title
     /// 引用其 seq；官方校验器 titleSources 要求非 user 源标题必须带更早的
@@ -2638,6 +2641,7 @@ impl AppView {
         edit_name_input,
         pending_fallback_titles,
         edit_protocol: "openai-completions",
+        dc_protocol: "openai-completions",
         edit_model_rows: Vec::new(),
         edit_row_open: std::collections::HashSet::new(),
         todos: Vec::new(),
@@ -6449,14 +6453,21 @@ impl AppView {
             base_url: base,
             api_key: key,
             protocol: "openai-completions".into(),
-            models: vec![CustomModel {
-                id: entry.model.to_string(),
-                display_name: String::new(),
-                context_window: String::new(),
-                max_tokens: String::new(),
-                reasoning_efforts: None,
-                modalities: Vec::new(),
-            }],
+            // 目录项没有内置默认模型时（Amazon Bedrock 等多数项 model 为空）
+            // 不落空 id 的模型行——原先会存进一条 id 为 "" 的模型，进模型菜单
+            // 是一个空行；留空由用户在编辑卡里「获取可用模型」或手动添加。
+            models: if entry.model.is_empty() {
+                Vec::new()
+            } else {
+                vec![CustomModel {
+                    id: entry.model.to_string(),
+                    display_name: String::new(),
+                    context_window: String::new(),
+                    max_tokens: String::new(),
+                    reasoning_efforts: None,
+                    modalities: Vec::new(),
+                }]
+            },
         };
         self.register_custom(&provider);
         self.settings.providers.push(provider);
@@ -6490,7 +6501,7 @@ impl AppView {
             name: if name.is_empty() { String::new() } else { name },
             base_url: base,
             api_key: key,
-            protocol: "openai-completions".into(),
+            protocol: protocol_wire(self.dc_protocol).to_string(),
             models: self
                 .dc_models
                 .iter()
@@ -6506,6 +6517,8 @@ impl AppView {
         };
         self.register_custom(&provider);
         self.settings.providers.push(provider);
+        // 选过的协议只属于刚建的这一家；下次开卡回到默认
+        self.dc_protocol = "openai-completions";
         self.persist_settings();
         Ok(())
     }
@@ -6910,6 +6923,19 @@ impl AppView {
             return;
         }
         self.edit_protocol = protocol;
+        cx.notify();
+    }
+
+    /// 「添加自定义提供方」卡 API 协议下拉：与编辑卡同一套可选集与拦截。
+    fn declare_pick_protocol(&mut self, protocol: &'static str, cx: &mut Context<Self>) {
+        if !protocol_supported(protocol) {
+            self.pending_toasts.push(
+                "该协议适配器在建，当前可用：OpenAI Chat Completions、Anthropic Messages".into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.dc_protocol = protocol;
         cx.notify();
     }
 

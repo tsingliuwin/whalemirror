@@ -284,6 +284,9 @@ pub const SETTINGS_NAV_CELL_PAD_L_PX: f32 = 12.0;
 pub const SETTINGS_NAV_CELL_PAD_R_PX: f32 = 16.0;
 pub const SETTINGS_NAV_CELL_FONT_PX: f32 = 14.0;
 pub const SETTINGS_NAV_CELL_LEADING_PX: f32 = 22.0;
+/// `.navCell { gap: 8px }`；`.navIcon` 由调用处给 16（`settings.section.icon` 槽的 size）
+pub const SETTINGS_NAV_CELL_GAP_PX: f32 = 8.0;
+pub const SETTINGS_NAV_ICON_PX: f32 = 16.0;
 // 上游 `.nav { padding: 10px 12px 0 }`（188px 轨道，白色面板底色透出）+
 // `.navTitle { padding: 22px 12px 8px 24px; font 16/24/500 }`：标题占一行
 // 54px（18+24+12，与内容区 `.header` 的 h54 同高），导航格再从 10px 之后起。
@@ -344,6 +347,51 @@ pub const LINK_BUTTON_PAD_X_PX: f32 = 10.0;
 pub const LINK_BUTTON_RADIUS_PX: f32 = RADIUS_SM_PX;
 pub const LINK_BUTTON_FONT_PX: f32 = 12.0;
 pub const LINK_BUTTON_LEADING_PX: f32 = 18.0;
+// 上游 ModelsSection `.fold`（FoldSection.tsx）：顶线 0.5px l2、上内距 12、
+// 头行与本体 gap 12（`.foldBody` 自身 gap 12）；头行 `.foldHead` 最小高 28；
+// 触发器 `.foldToggle`：ml −4、pad(2,2,2,4)、gap 2、R8、13/20/500 一级字、
+// hover 铺底，chevron 在标题**之后**（ui-primitives `chevron-*-outline`
+// 默认 14；折叠朝右、展开朝下）。旧实现照更早的 `details.customized` 蓝本
+// 画成 12/18/500 二级字 + 标题前的文字箭头 + hover 换字色、无顶线。
+pub const SETTINGS_FOLD_RULE_PX: f32 = 0.5;
+pub const SETTINGS_FOLD_PAD_TOP_PX: f32 = 12.0;
+pub const SETTINGS_FOLD_GAP_PX: f32 = 12.0;
+pub const SETTINGS_FOLD_HEAD_MIN_H_PX: f32 = 28.0;
+pub const SETTINGS_FOLD_TOGGLE_MARGIN_LEFT_PX: f32 = -4.0;
+pub const SETTINGS_FOLD_TOGGLE_PAD_Y_PX: f32 = 2.0;
+pub const SETTINGS_FOLD_TOGGLE_PAD_L_PX: f32 = 4.0;
+pub const SETTINGS_FOLD_TOGGLE_PAD_R_PX: f32 = 2.0;
+pub const SETTINGS_FOLD_TOGGLE_GAP_PX: f32 = 2.0;
+/// 触发器盒高 24（行高 20 + 上下内距 2）。官方 `Button` 的 Medium 档自带
+/// `h_8`（32），只给上下内距盖不掉——必须显式给高。
+pub const SETTINGS_FOLD_TOGGLE_H_PX: f32 = 24.0;
+pub const SETTINGS_FOLD_TOGGLE_RADIUS_PX: f32 = RADIUS_SM_PX;
+pub const SETTINGS_FOLD_TOGGLE_FONT_PX: f32 = 13.0;
+pub const SETTINGS_FOLD_TOGGLE_LEADING_PX: f32 = 20.0;
+pub const SETTINGS_FOLD_CHEVRON_PX: f32 = 14.0;
+// 上游 SettingsRoot `.header`：h54、pad(10,20,14,8)，`.actions` 与 `.close`
+// 之间 gap 8；`.close` 28×28 + `--dsw-radius-sm`（R8）。`settings.action` 槽是
+// `<Button variant="outline" size="sm">`（`SETTINGS_BUTTON_SM_*`）。
+pub const SETTINGS_HEADER_H_PX: f32 = 54.0;
+pub const SETTINGS_HEADER_PAD_TOP_PX: f32 = 20.0;
+pub const SETTINGS_HEADER_PAD_BOTTOM_PX: f32 = 8.0;
+pub const SETTINGS_HEADER_PAD_L_PX: f32 = 10.0;
+pub const SETTINGS_HEADER_PAD_R_PX: f32 = 14.0;
+pub const SETTINGS_HEADER_GAP_PX: f32 = 8.0;
+pub const SETTINGS_CLOSE_SIZE_PX: f32 = 28.0;
+pub const SETTINGS_CLOSE_RADIUS_PX: f32 = RADIUS_SM_PX;
+pub const SETTINGS_CLOSE_ICON_PX: f32 = 14.0;
+// 上游 ui-conversation InputBar `.select` 形态的选项 chip：h28、R8、
+// pad(0,4,0,8)、13/20/500 二级字、右侧 12px chevron 贴右 4、透明底 hover 铺底。
+// 旧实现左右内距都是 8（chevron 离右缘 8，多出 4）。
+pub const SELECT_CHIP_H_PX: f32 = 28.0;
+pub const SELECT_CHIP_PAD_L_PX: f32 = 8.0;
+pub const SELECT_CHIP_PAD_R_PX: f32 = 4.0;
+pub const SELECT_CHIP_RADIUS_PX: f32 = RADIUS_SM_PX;
+pub const SELECT_CHIP_FONT_PX: f32 = 13.0;
+pub const SELECT_CHIP_LEADING_PX: f32 = 20.0;
+pub const SELECT_CHIP_GAP_PX: f32 = 4.0;
+pub const SELECT_CHIP_CHEVRON_PX: f32 = 12.0;
 
 // ---- 设置面板外壳（上游 ui-settings-general SettingsRoot.module.css）----//
 // `.panel`：宽 800、高 `min(800px, calc(100vh - 2 * max(24px, overlay-top)))`、
@@ -810,6 +858,9 @@ mod tests {
         assert_eq!(SETTINGS_NAV_CELL_PAD_R_PX, 16.0);
         assert_eq!(SETTINGS_NAV_CELL_FONT_PX, 14.0);
         assert_eq!(SETTINGS_NAV_CELL_LEADING_PX, 22.0);
+        // `.navCell { gap: 8px }`、`.navIcon` 16
+        assert_eq!(SETTINGS_NAV_CELL_GAP_PX, 8.0);
+        assert_eq!(SETTINGS_NAV_ICON_PX, 16.0);
         // `.rowCard`：`--dsw-radius-xl` = **R20**（曾写 16），pad(12,14)、gap 12
         assert_eq!(PROVIDER_ROW_RADIUS_PX, RADIUS_XL_PX);
         assert_eq!(PROVIDER_ROW_RADIUS_PX, 20.0);
@@ -844,6 +895,52 @@ mod tests {
         assert_ne!(SETTINGS_BUTTON_MD_H_PX, SETTINGS_BUTTON_SM_H_PX);
         // `.rowActions { gap: 4px }`
         assert_eq!(PROVIDER_ROW_ACTIONS_GAP_PX, 4.0);
+    }
+
+    /// 设置页头部与「自定义设置」折叠区（切片 #155 换官方 Button / Collapsible
+    /// 时按现行 CSS 校正的两组标尺）。
+    #[test]
+    fn settings_header_and_fold_match_upstream() {
+        // SettingsRoot `.header`：h54、pad(10,20,14,8)、动作组与关闭钮 gap 8
+        assert_eq!(SETTINGS_HEADER_H_PX, 54.0);
+        assert_eq!(SETTINGS_HEADER_PAD_TOP_PX, 20.0);
+        assert_eq!(SETTINGS_HEADER_PAD_BOTTOM_PX, 8.0);
+        assert_eq!(SETTINGS_HEADER_PAD_L_PX, 10.0);
+        assert_eq!(SETTINGS_HEADER_PAD_R_PX, 14.0);
+        assert_eq!(SETTINGS_HEADER_GAP_PX, 8.0);
+        // `.close`：28×28、R8、图标 14（曾画成圆）
+        assert_eq!(SETTINGS_CLOSE_SIZE_PX, 28.0);
+        assert_eq!(SETTINGS_CLOSE_RADIUS_PX, RADIUS_SM_PX);
+        assert_eq!(SETTINGS_CLOSE_RADIUS_PX, 8.0);
+        assert_eq!(SETTINGS_CLOSE_ICON_PX, 14.0);
+        // `.fold`：顶线 0.5、上内距 12、gap 12；`.foldHead` 最小高 28
+        assert_eq!(SETTINGS_FOLD_RULE_PX, 0.5);
+        assert_eq!(SETTINGS_FOLD_PAD_TOP_PX, 12.0);
+        assert_eq!(SETTINGS_FOLD_GAP_PX, 12.0);
+        assert_eq!(SETTINGS_FOLD_HEAD_MIN_H_PX, 28.0);
+        // `.foldToggle`：ml −4、pad(2,2,2,4)、gap 2、R8、13/20/500
+        assert_eq!(SETTINGS_FOLD_TOGGLE_MARGIN_LEFT_PX, -4.0);
+        assert_eq!(SETTINGS_FOLD_TOGGLE_PAD_Y_PX, 2.0);
+        assert_eq!(SETTINGS_FOLD_TOGGLE_PAD_L_PX, 4.0);
+        assert_eq!(SETTINGS_FOLD_TOGGLE_PAD_R_PX, 2.0);
+        assert_eq!(SETTINGS_FOLD_TOGGLE_GAP_PX, 2.0);
+        // 盒高 = 行高 20 + 2 × 2 = 24（官方 Medium 档的 32 盖不掉，须显式给）。
+        // 写字面量、不写常量表达式：本文件的「多常量运算」见上文取整说明。
+        assert_eq!(SETTINGS_FOLD_TOGGLE_H_PX, 24.0);
+        assert_eq!(SETTINGS_FOLD_TOGGLE_RADIUS_PX, RADIUS_SM_PX);
+        assert_eq!(SETTINGS_FOLD_TOGGLE_FONT_PX, 13.0);
+        assert_eq!(SETTINGS_FOLD_TOGGLE_LEADING_PX, 20.0);
+        // chevron-right / chevron-down outline 图形默认 14
+        assert_eq!(SETTINGS_FOLD_CHEVRON_PX, 14.0);
+        // InputBar `.select`：h28、R8、pad(0,4,0,8)、13/20、chevron 12 贴右 4
+        assert_eq!(SELECT_CHIP_H_PX, 28.0);
+        assert_eq!(SELECT_CHIP_PAD_L_PX, 8.0);
+        assert_eq!(SELECT_CHIP_PAD_R_PX, 4.0);
+        assert_eq!(SELECT_CHIP_RADIUS_PX, RADIUS_SM_PX);
+        assert_eq!(SELECT_CHIP_FONT_PX, 13.0);
+        assert_eq!(SELECT_CHIP_LEADING_PX, 20.0);
+        assert_eq!(SELECT_CHIP_GAP_PX, 4.0);
+        assert_eq!(SELECT_CHIP_CHEVRON_PX, 12.0);
     }
 
     /// 设置左轨：标题文字内缩 24、格子内缩 12、标题行 24 + 8 下距、

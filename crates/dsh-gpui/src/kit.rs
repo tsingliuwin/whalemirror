@@ -15,6 +15,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Confirm, Dialog, DialogEntrance, DialogId};
 use gpui_component::menu::PopupMenu;
+use gpui_component::tag::Tag;
 use gpui_component::{Icon, IconName, Sizable as _, Size, StyledExt as _, WindowExt as _};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -107,6 +108,24 @@ pub(crate) fn label(text: impl Into<SharedString>, size: f32, leading: f32) -> D
         .text_size(px(size))
         .line_height(px(leading))
         .child(text.into())
+}
+
+/// 静态标签片（web 里是只读 `<span>` 的徽标 / 标签 / 状态胶囊）：官方 `Tag`
+/// 的 custom 变体钉底色与字色，不带描边。官方默认的 1px 描边在这里清掉；
+/// 高 / 内距 / 圆角 / 间距由调用处的实例样式按 web 钉（官方按档位给的
+/// 内距与字号会被实例样式盖住），排印走子元素 `label`。
+pub(crate) fn chip(bg: impl Into<Hsla>, fg: impl Into<Hsla>) -> Tag {
+    Tag::custom(bg.into(), fg.into(), gpui::transparent_black()).border_0()
+}
+
+/// 带发丝描边的标签片（web 的 outline 型 tag：0.5px 描边 + 透明底）。
+pub(crate) fn chip_outlined(
+    bg: impl Into<Hsla>,
+    fg: impl Into<Hsla>,
+    border: impl Into<Hsla>,
+) -> Tag {
+    Tag::custom(bg.into(), fg.into(), border.into())
+        .border(px(dsh_gpui::ui_metrics::FIELD_RULE_PX))
 }
 
 // --- 菜单 -------------------------------------------------------------------

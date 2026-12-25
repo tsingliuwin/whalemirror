@@ -780,16 +780,16 @@ impl Render for SidebarView {
                                         .child("鲸像"),
                                 )
                                 .child(
-                                    // 徽牌（web buildRevision：品牌色底 + 反色字）
-                                    div()
+                                    // 徽牌（品牌色底 + 反色字；本仓自有品牌件）
+                                    kit::chip(theme::t().text, theme::t().bg_base)
                                         .px(px(4.0))
+                                        .py_0()
                                         .rounded(px(3.0))
-                                        .bg(theme::t().text)
-                                        .text_color(theme::t().bg_base)
-                                        .font_family(crate::widgets::theme_mono())
-                                        .text_size(px(8.0))
-                                        .line_height(px(16.0))
-                                        .child("MIRROR"),
+                                        .child(
+                                            kit::label("MIRROR", 8.0, 16.0)
+                                                .font_family(crate::widgets::theme_mono())
+                                                .text_color(theme::t().bg_base),
+                                        ),
                                 ),
                         )
                         .child(

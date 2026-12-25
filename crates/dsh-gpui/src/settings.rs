@@ -841,17 +841,13 @@ fn presets_page(app: &AppView, this: &Entity<AppView>) -> Div {
                             .child(p.name),
                     )
                     .child(
-                        div()
+                        kit::chip(tk.layer1, tk.text_2)
+                            .flex_none()
                             .h(px(20.0))
                             .px(px(6.0))
-                            .flex()
-                            .items_center()
+                            .py_0()
                             .rounded(px(6.0))
-                            .bg(tk.layer1)
-                            .text_size(px(theme::FONT_CAPTION))
-                            .line_height(px(theme::FONT_CAPTION_LEADING))
-                            .text_color(tk.text_2)
-                            .child(p.badge),
+                            .child(kit::label(p.badge, theme::FONT_CAPTION, theme::FONT_CAPTION_LEADING)),
                     ),
             )
             .child(
@@ -970,18 +966,13 @@ fn provider_row(
     }
     if custom {
         head = head.child(
-            // 「自定义」tag（web .rowTag：11/16、l3 描边、r4）
-            div()
+            // 「自定义」tag（web .rowTag：11/16、0.5px l3 描边、透明底、r4、pad 1/6）
+            kit::chip_outlined(gpui::transparent_black(), tk.text_2, tk.border_l3)
+                .flex_none()
                 .px(px(6.0))
                 .py(px(1.0))
-                // web .rowTag（alpha.4）：0.5px 发丝
-                .border(px(0.5))
-                .border_color(tk.border_l3)
                 .rounded(px(4.0))
-                .text_size(px(11.0))
-                .line_height(px(16.0))
-                .text_color(tk.text_2)
-                .child("自定义"),
+                .child(kit::label("自定义", 11.0, 16.0)),
         );
     }
     head = head.child(

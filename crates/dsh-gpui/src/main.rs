@@ -7972,14 +7972,16 @@ impl Render for AppView {
                                             )
                                             .when(recommended, |d| {
                                                 d.child(
-                                                    div()
+                                                    kit::chip(theme::t().hover, theme::t().text_2)
+                                                        .flex_none()
                                                         .px(px(6.0))
-                                                        .text_size(px(11.0))
-                                                        .line_height(px(16.0))
+                                                        .py_0()
                                                         .rounded(px(8.0))
-                                                        .bg(theme::t().hover)
-                                                        .text_color(theme::t().text_2)
-                                                        .child(dsh_gpui::question_card::OPTION_RECOMMENDED_LABEL),
+                                                        .child(kit::label(
+                                                            dsh_gpui::question_card::OPTION_RECOMMENDED_LABEL,
+                                                            11.0,
+                                                            16.0,
+                                                        )),
                                                 )
                                             }),
                                     )
@@ -8893,31 +8895,33 @@ impl AppView {
                     .child(div().flex_1())
                     .child({
                         // 文件 dock 开关（上游 guide 胶囊：amber folder sheet
-                        // + chevron；web 位于中栏头部右侧、⋯ 之左）
+                        // + chevron；web 位于中栏头部右侧、⋯ 之左）。官方 `Button`
+                        // 承担 hover / 焦点环 / tooltip；开合态铺底并带 aria-expanded
                         let t_dock = this.clone();
+                        let tk = theme::t();
                         let dock_open = self.dock.open;
-                        div()
-                            .id("dock-capsule")
+                        Button::new("dock-capsule")
+                            .custom(kit::quiet(cx, tk.text))
                             .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
                             .h(px(28.0))
                             .pl(px(6.0))
                             .pr(px(4.0))
                             .rounded(px(8.0))
-                            .map(|d| if dock_open { d.bg(theme::t().hover) } else { d })
-                            .when(!dock_open, |d| d.hover(|st| st.bg(theme::t().hover)))
                             .cursor_pointer()
-                            .tooltip(tip("工作区文件"))
+                            .tooltip("工作区文件")
+                            .when(dock_open, |b| b.bg(tk.hover))
+                            .aria_expanded(dock_open)
                             .on_click(move |_, _, cx| {
                                 t_dock.update(cx, |v, cx| v.dock_toggle_open(cx));
                             })
-                            .child(widgets::file_kind_icon(crate::chat::FileKind::Folder, 18.0))
                             .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(px(12.0))
-                                    .text_color(theme::t().text_3),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .flex_none()
+                                    .gap(px(2.0))
+                                    .child(widgets::file_kind_icon(crate::chat::FileKind::Folder, 18.0))
+                                    .child(Icon::new(IconName::ChevronDown).size(px(12.0)).text_color(tk.text_3)),
                             )
                     })
                     .child(
@@ -9529,7 +9533,9 @@ impl AppView {
                             .h(px(glow_h)),
                     )
                     .child(
-                        // 标题行：鲸像标 + 探索未至之境 + 预览版 badge
+                        // 标题行：鲸像标 + [探索未至之境 + 预览版 badge]
+                        // （上游 `.headline` gap 10 = 鲸像标 ↔ `.titleGroup`；
+                        // 组内标题 ↔ 徽标 gap 7，徽标贴组顶 + 2）
                         div().flex().items_center().justify_center().gap_2p5().child(
                             div()
                                 .flex()
@@ -9544,22 +9550,34 @@ impl AppView {
                                     gpui::img(theme::brand_logo())
                                         .size(px(36.0)),
                                 )
-                                .child("探索未至之境")
                                 .child(
                                     div()
-                                        .mt(px(2.0))
-                                        .px_1p5()
-                                        .rounded_full()
-                                        // web HeroShell .badge（alpha.4）：0.5px 发丝
-                                        .border(px(0.5))
-                                        .border_color(theme::t().hover)
-                                        .bg(theme::t().business_tertiary)
-                                        .text_color(theme::t().text_bluish)
-                                        .font_family(theme_mono())
-                                        .text_size(px(theme::FONT_CAPTION))
-                                        .line_height(px(theme::FONT_CAPTION_LEADING))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child("预览版"),
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(dsh_gpui::ui_metrics::HERO_TITLE_GROUP_GAP_PX))
+                                        .child("探索未至之境")
+                                        .child(
+                                            // 上游 HeroShell .previewBadge：mt 2、pad(1,7,0)、
+                                            // 0.5px 发丝（interactive-bg-hover）、r999、
+                                            // business-tertiary 底、bluish 字、等宽 12/18/500
+                                            kit::chip_outlined(
+                                                theme::t().business_tertiary,
+                                                theme::t().text_bluish,
+                                                theme::t().hover,
+                                            )
+                                            .mt(px(dsh_gpui::ui_metrics::HERO_BADGE_MARGIN_TOP_PX))
+                                            .pt(px(dsh_gpui::ui_metrics::HERO_BADGE_PAD_TOP_PX))
+                                            .pb_0()
+                                            .px(px(dsh_gpui::ui_metrics::HERO_BADGE_PAD_X_PX))
+                                            .rounded_full()
+                                            .whitespace_nowrap()
+                                            .child(
+                                                kit::label("预览版", theme::FONT_CAPTION, theme::FONT_CAPTION_LEADING)
+                                                    .font_family(theme_mono())
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme::t().text_bluish),
+                                            ),
+                                        ),
                                 ),
                         ),
                     )
@@ -11250,32 +11268,30 @@ impl AppView {
 /// 几何：高 22 / R4 / gap 4 / 12-22 / 上限 180 / 右内距 2 / 图标 14。
 /// 会话的预设一经开始对话即固定，主机会拒绝切换；把它画成可点胶囊是
 /// 承诺一个不存在的开关。
-fn agent_preset_label() -> Div {
+fn agent_preset_label() -> gpui_component::tag::Tag {
     use dsh_gpui::ui_metrics as m;
-    div()
+    let tk = theme::t();
+    kit::chip(tk.hover, tk.caption)
         .flex_none()
-        .flex()
-        .items_center()
         .gap(px(m::PRESET_LABEL_GAP_PX))
         .h(px(m::PRESET_LABEL_H_PX))
+        // 上游无左 / 上下内距：图标贴左，行高 22 即盒高
+        .pl_0()
         .pr(px(m::PRESET_LABEL_PAD_R_PX))
+        .py_0()
         .max_w(px(m::PRESET_LABEL_MAX_W_PX))
         .rounded(px(m::PRESET_LABEL_RADIUS_PX))
         // 上游 `--dsw-alias-fill-tsp-secondary` 在本仓主题里未定义，取
         // 最接近的静态次级填充（不给 hover/激活态，避免诈称可交互）。
-        .bg(theme::t().hover)
         .overflow_hidden()
-        .child(Icon::new(IconName::Bot).size(px(m::PRESET_ICON_PX)).text_color(theme::t().caption))
+        .child(Icon::new(IconName::Bot).size(px(m::PRESET_ICON_PX)).text_color(tk.caption))
         .child(
-            div()
+            kit::label("标准模式", m::PRESET_LABEL_FONT_PX, m::PRESET_LABEL_LEADING_PX)
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(m::PRESET_LABEL_FONT_PX))
-                .line_height(px(m::PRESET_LABEL_LEADING_PX))
-                .text_color(theme::t().caption)
-                .child("标准模式"),
+                .text_color(tk.caption),
         )
 }
 

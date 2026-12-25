@@ -7,7 +7,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
-use gpui_component::{tooltip::Tooltip, Icon, IconName, Placement, Sizable as _, Size, StyledExt};
+use gpui_component::{tag::Tag, tooltip::Tooltip, Icon, IconName, Placement, Sizable as _, Size, StyledExt};
 use gpui_base::text::{TextView, TextViewStyle};
 
 use crate::theme;
@@ -836,29 +836,24 @@ pub(crate) fn fold_toggle(
 /// web ExitCodeBadge（Tag neutral 内嵌 4px 红点，#35①）：命令退出胶囊——
 /// 失败码/码缺失/信号的行尾中性胶囊；几何照 Tag.module.css（r999、
 /// padding 1/8、11/17 w500、底 module-platform、字 label-secondary）。
-pub(crate) fn exit_code_badge(label: String) -> Div {
-    div()
+/// chip 形态走官方 `Tag`（`kit::chip`），几何由实例样式钉在 web 标尺。
+pub(crate) fn exit_code_badge(label: String) -> Tag {
+    let tk = theme::t();
+    crate::kit::chip(tk.module_platform, tk.text_2)
         .flex_none()
-        .flex()
-        .items_center()
         .gap(px(5.0))
         .rounded_full()
         .px(px(8.0))
         .py(px(1.0))
-        .text_size(px(11.0))
-        .line_height(px(17.0))
-        .font_weight(gpui::FontWeight::MEDIUM)
         .whitespace_nowrap()
-        .bg(theme::t().module_platform)
-        .text_color(theme::t().text_2)
         .child(
             div()
                 .size(px(4.0))
                 .flex_none()
                 .rounded_full()
-                .bg(theme::t().error),
+                .bg(tk.error),
         )
-        .child(label)
+        .child(crate::kit::label(label, 11.0, 17.0).font_weight(gpui::FontWeight::MEDIUM))
 }
 
 /// 终端卡（web TerminalBlock .block/.header/.output，行内绑定：
@@ -927,18 +922,14 @@ pub(crate) fn terminal_card(
     let status_pill = exit
         .and_then(dsh_gpui::shell_exit_label)
         .map(|label| {
-            div()
+            let tk = theme::t();
+            crate::kit::chip(tk.module_platform, tk.error)
                 .flex_none()
                 .rounded_full()
                 .px(px(8.0))
                 .py(px(1.0))
-                .text_size(px(11.0))
-                .line_height(px(17.0))
-                .font_weight(gpui::FontWeight::MEDIUM)
                 .whitespace_nowrap()
-                .bg(theme::t().module_platform)
-                .text_color(theme::t().error)
-                .child(label)
+                .child(crate::kit::label(label, 11.0, 17.0).font_weight(gpui::FontWeight::MEDIUM))
         });
     let mut banner = div()
         .id(("term-banner", uid))

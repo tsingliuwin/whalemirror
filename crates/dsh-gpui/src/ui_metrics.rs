@@ -245,6 +245,14 @@ pub const PRIMARY_SEND_SIZE_PX: f32 = 34.0;
 // 输入卡内控件对齐；右侧 16 给预设标签留出卡边空隙），行内 gap 2。
 pub const HERO_STACK_GAP_PX: f32 = 8.0;
 pub const HERO_HEADLINE_GAP_PX: f32 = 10.0;
+/// `.titleGroup { column-gap: 7px }`：标题与「预览版」徽标的间距（鲸像标与
+/// 标题组之间仍是 `HERO_HEADLINE_GAP_PX` 10；原先三件套统一 10）。
+pub const HERO_TITLE_GROUP_GAP_PX: f32 = 7.0;
+/// `.previewBadge { align-self: flex-start; margin-top: 2px; padding: 1px 7px 0 }`：
+/// 徽标贴标题组的顶、下让 2，是标题右上角的上标胶囊。
+pub const HERO_BADGE_MARGIN_TOP_PX: f32 = 2.0;
+pub const HERO_BADGE_PAD_TOP_PX: f32 = 1.0;
+pub const HERO_BADGE_PAD_X_PX: f32 = 7.0;
 pub const HERO_HEADLINE_FONT_PX: f32 = 26.0;
 pub const HERO_HEADLINE_LEADING_PX: f32 = 32.0;
 pub const HERO_WORKSPACE_ROW_PAD_L_PX: f32 = 20.0;
@@ -1073,6 +1081,11 @@ mod tests {
         assert_eq!(HERO_HEADLINE_FONT_PX, 26.0);
         assert_eq!(HERO_HEADLINE_LEADING_PX, 32.0);
         assert_eq!(HERO_HEADLINE_GAP_PX, 10.0);
+        // 标题组内：标题 ↔ 徽标 7；徽标贴顶 + 2，pad(1,7,0)
+        assert_eq!(HERO_TITLE_GROUP_GAP_PX, 7.0);
+        assert_eq!(HERO_BADGE_MARGIN_TOP_PX, 2.0);
+        assert_eq!(HERO_BADGE_PAD_TOP_PX, 1.0);
+        assert_eq!(HERO_BADGE_PAD_X_PX, 7.0);
         // `.heroWorkspaceRow { padding: 0 16px 0 20px; margin-top: 4px; gap: 2px }`
         //（figma 左侧 8 → +12；曾按旧的 `padding-left: 8px` 实现）
         assert_eq!(HERO_WORKSPACE_ROW_PAD_L_PX, 20.0);
